@@ -6,10 +6,10 @@ resolution-markers = [
     "python_full_version >= '3.14' and sys_platform == 'emscripten'",
     "python_full_version >= '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'win32'",
-    "python_full_version < '3.12' and sys_platform == 'win32'",
     "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'emscripten'",
-    "python_full_version < '3.12' and sys_platform == 'emscripten'",
     "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version < '3.12' and sys_platform == 'win32'",
+    "python_full_version < '3.12' and sys_platform == 'emscripten'",
     "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 
@@ -1524,6 +1524,11 @@ dependencies = [
     { name = "wcwidth" },
 ]
 
+[package.optional-dependencies]
+notebook = [
+    { name = "ipywidgets" },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "alive-progress" },
@@ -1552,8 +1557,10 @@ notebook = [
 [package.metadata]
 requires-dist = [
     { name = "colorama" },
+    { name = "ipywidgets", marker = "extra == 'notebook'", specifier = ">=6" },
     { name = "wcwidth" },
 ]
+provides-extras = ["notebook"]
 
 [package.metadata.requires-dev]
 dev = [

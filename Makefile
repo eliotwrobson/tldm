@@ -58,7 +58,7 @@ install:
 	uv pip install .
 
 install-dev:
-	uv pip install -e ".[dev]"
+	uv sync
 
 clean:
 	@python -c "import shutil; shutil.rmtree('build', True); shutil.rmtree('dist', True); shutil.rmtree('.eggs', True)"

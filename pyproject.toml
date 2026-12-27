@@ -75,6 +75,9 @@ classifiers = [
 ]
 dependencies = ['colorama', "wcwidth"]
 
+[project.optional-dependencies]
+notebook = ["ipywidgets>=6"]
+
 [build-system]
 requires = ["hatchling", "uv-dynamic-versioning"]
 build-backend = "hatchling.build"

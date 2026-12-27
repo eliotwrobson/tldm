@@ -975,11 +975,9 @@ if __name__ == '__main__':
 
 The `logging_redirect_tldm()` context manager redirects console logging to `tldm.write()`, leaving other logging handlers (e.g., log files) unaffected. It automatically:
 
-- Removes console handlers (stdout/stderr) from loggers
-- Adds a `TldmLoggingHandler` that writes via `tldm.write()`
+- Replaces each console handler (stdout/stderr) with a `TldmLoggingHandler` that writes via `tldm.write()`
 - Leaves loggers without a console handler unchanged
-- Preserves formatters and log levels from the original console handlers
-- Preserves filters on the redirected console handler
+- Preserves the stream, formatter, log level and filters of each console handler
 - Restores original handlers when exiting the context
 
 You can also combine progress bars with logging redirection using `tldm_logging_redirect()`:

@@ -1,5 +1,4 @@
 import logging
-import logging.handlers
 import sys
 from io import StringIO
 
@@ -9,7 +8,6 @@ from pytest import importorskip
 from tldm import tldm
 from tldm.logging import (
     TldmLoggingHandler,
-    _get_first_found_console_logging_handler,
     logging_redirect_tldm,
     tldm_logging_redirect,
 )
@@ -63,27 +61,6 @@ class TestTldmLoggingHandler:
             logger.info("test")
 
 
-class TestGetFirstFoundConsoleLoggingHandler:
-    def test_should_return_none_for_no_handlers(self):
-        assert _get_first_found_console_logging_handler([]) is None
-
-    def test_should_return_none_without_stream_handler(self):
-        handler = logging.handlers.MemoryHandler(capacity=1)
-        assert _get_first_found_console_logging_handler([handler]) is None
-
-    def test_should_return_none_for_stream_handler_not_stdout_or_stderr(self):
-        handler = logging.StreamHandler(StringIO())
-        assert _get_first_found_console_logging_handler([handler]) is None
-
-    def test_should_return_stream_handler_if_stream_is_stdout(self):
-        handler = logging.StreamHandler(sys.stdout)
-        assert _get_first_found_console_logging_handler([handler]) == handler
-
-    def test_should_return_stream_handler_if_stream_is_stderr(self):
-        handler = logging.StreamHandler(sys.stderr)
-        assert _get_first_found_console_logging_handler([handler]) == handler
-
-
 class TestRedirectLoggingToTldm:
     def test_should_add_and_remove_tldm_handler(self):
         logger = logging.Logger("test")
@@ -103,12 +80,29 @@ class TestRedirectLoggingToTldm:
     def test_should_remove_and_restore_console_handlers(self):
         logger = logging.Logger("test")
         stderr_console_handler = logging.StreamHandler(sys.stderr)
-        stdout_console_handler = logging.StreamHandler(sys.stderr)
+        stdout_console_handler = logging.StreamHandler(sys.stdout)
         logger.handlers = [stderr_console_handler, stdout_console_handler]
         with logging_redirect_tldm(loggers=[logger]):
-            assert len(logger.handlers) == 1
-            assert isinstance(logger.handlers[0], TldmLoggingHandler)
+            assert all(isinstance(h, TldmLoggingHandler) for h in logger.handlers)
+            assert [h.stream for h in logger.handlers] == [sys.stderr, sys.stdout]
         assert logger.handlers == [stderr_console_handler, stdout_console_handler]
+
+    def test_should_redirect_each_console_handler(self, capsys):
+        """Each console handler keeps its own stream, level and formatter"""
+        logger = logging.Logger("test")
+        info, error = logging.StreamHandler(sys.stdout), logging.StreamHandler(sys.stderr)
+        info.setFormatter(logging.Formatter("out:%(message)s"))
+        error.setFormatter(logging.Formatter("err:%(message)s"))
+        error.setLevel(logging.ERROR)
+        file_handler = logging.StreamHandler(StringIO())
+        logger.handlers = [info, file_handler, error]
+        with logging_redirect_tldm(loggers=[logger]):
+            assert logger.handlers[1] is file_handler
+            logger.info("a")
+            logger.error("b")
+        captured = capsys.readouterr()
+        assert captured.out == "out:a\nout:b\n"
+        assert captured.err == "err:b\n"
 
     def test_should_inherit_console_logger_formatter(self):
         logger = logging.Logger("test")

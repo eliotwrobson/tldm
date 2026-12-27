@@ -45,13 +45,18 @@ def _is_console_logging_handler(
     }
 
 
-def _get_first_found_console_logging_handler(
-    handlers: list[logging.Handler],
-) -> logging.StreamHandler | None:
-    for handler in handlers:
-        if _is_console_logging_handler(handler):
-            return handler
-    return None
+def _redirect_handler(handler: logging.Handler, tldm_class: "type[std_tldm]") -> logging.Handler:
+    """Return an equivalent handler using `tldm_class.write()` if it logs to the console."""
+    if not _is_console_logging_handler(handler):
+        return handler
+    tldm_handler = TldmLoggingHandler(tldm_class)
+    tldm_handler.setFormatter(handler.formatter)
+    tldm_handler.setLevel(handler.level)
+    tldm_handler.stream = handler.stream
+    # Copy filters from original handler (issue #1581)
+    for f in handler.filters:
+        tldm_handler.addFilter(f)
+    return tldm_handler
 
 
 @contextmanager
@@ -94,19 +99,7 @@ def logging_redirect_tldm(
     original_handlers_list = [logger.handlers for logger in loggers]
     try:
         for logger in loggers:
-            orig_handler = _get_first_found_console_logging_handler(logger.handlers)
-            if orig_handler is None:
-                continue  # nothing to redirect: don't add console output
-            tldm_handler = TldmLoggingHandler(tldm_class)
-            tldm_handler.setFormatter(orig_handler.formatter)
-            tldm_handler.setLevel(orig_handler.level)
-            tldm_handler.stream = orig_handler.stream
-            # Copy filters from original handler (issue #1581)
-            for f in orig_handler.filters:
-                tldm_handler.addFilter(f)
-            logger.handlers = [
-                handler for handler in logger.handlers if not _is_console_logging_handler(handler)
-            ] + [tldm_handler]
+            logger.handlers = [_redirect_handler(h, tldm_class) for h in logger.handlers]
         yield
     finally:
         for logger, original_handlers in zip(loggers, original_handlers_list):
