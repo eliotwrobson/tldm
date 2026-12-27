@@ -4,7 +4,7 @@
 
 from collections.abc import Iterable
 from contextlib import nullcontext
-from typing import Any
+from typing import Any, TypeVar
 from warnings import warn
 
 from rich.console import Console
@@ -22,6 +22,7 @@ from tldm.std import TldmWarning
 from tldm.std import tldm as std_tldm
 from tldm.utils import format_interval, format_sizeof
 
+T = TypeVar("T")
 RenderReturnType = Text | str
 
 
@@ -122,7 +123,7 @@ class ASCIIConsole(Console):
         return "ascii"
 
 
-class tldm_rich(std_tldm):  # pragma: no cover
+class tldm_rich(std_tldm[T]):
     """Experimental rich.progress GUI version of tldm!"""
 
     # TODO: @classmethod: write()?
@@ -135,7 +136,7 @@ class tldm_rich(std_tldm):  # pragma: no cover
     def _get_free_pos(*_, **__):
         pass
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
+    def __init__(self, iterable: Iterable[T] | None = None, *args: Any, **kwargs: Any) -> None:
         """
         This class accepts the following parameters *in addition* to
         the parameters accepted by `tldm`.
@@ -151,6 +152,7 @@ class tldm_rich(std_tldm):  # pragma: no cover
         """
         kwargs = kwargs.copy()
         kwargs["gui"] = True
+        self._summarised = False
 
         progress_columns = kwargs.pop("progress", None)
         options = kwargs.pop("options", {}).copy()
@@ -166,7 +168,7 @@ class tldm_rich(std_tldm):  # pragma: no cover
         # NOTE: temporary dummy_lock to reuse std_tldm's __init__
         self._lock = nullcontext()  # ty: ignore
         self._instances = [self]  # ty: ignore
-        super().__init__(*args, **kwargs)
+        super().__init__(iterable, *args, **kwargs)
         del self._lock
         del self._instances
 
@@ -175,7 +177,7 @@ class tldm_rich(std_tldm):  # pragma: no cover
 
         d = self.format_dict
         if progress_columns is None:
-            description = "[progress.description]{task.description}: " if self.desc else ""
+            description = "[progress.description]{task.description}"
             completed = UnitCompletedColumn(
                 unit_scale=d["unit_scale"], unit_divisor=d["unit_divisor"]
             )
@@ -245,9 +247,14 @@ class tldm_rich(std_tldm):  # pragma: no cover
         with cls._progress._lock:
             # workaround to not refresh on task addition
             _disable, cls._progress.disable = cls._progress.disable, True
-            task_id = cls._progress.add_task(self.desc or "", **d, start=False)
+            task_id = cls._progress.add_task(self._description(), **d, start=False)
             self._task = next(t for t in cls._progress.tasks if t.id == task_id)
             cls._progress.disable = _disable
+
+    def _description(self) -> str:
+        if self._raw_desc or not self.desc or self.desc.endswith(": "):
+            return self.desc
+        return f"{self.desc}: "
 
     def close(self) -> None:
         if self.disable:
@@ -265,6 +272,9 @@ class tldm_rich(std_tldm):  # pragma: no cover
             if not self.leave:
                 self._task.visible = False
             self.display(refresh=cls._progress.console.is_jupyter)  # print 100%, vis #1306
+            if not self._summarised and (summary := self._get_summary_message()):
+                cls._progress.console.print(summary, markup=False, highlight=False, soft_wrap=True)
+            self._summarised = True
             if all(t.finished for t in cls._progress.tasks):
                 cls._progress.__exit__(None, None, None)
                 cls._progress = None
@@ -286,7 +296,7 @@ class tldm_rich(std_tldm):  # pragma: no cover
         cls._progress.update(
             self._task.id,
             completed=self.n,
-            description=self.desc,
+            description=self._description(),
             refresh=refresh,
             **d,
         )

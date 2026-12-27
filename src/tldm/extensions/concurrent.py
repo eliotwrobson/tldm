@@ -3,13 +3,16 @@ Thin wrappers around `concurrent.futures`.
 """
 
 import sys
+from collections.abc import Callable, Iterable
 from contextlib import contextmanager, nullcontext
-from operator import length_hint
 from queue import Empty
 from threading import RLock
 from time import monotonic
+from typing import Any, TypeVar
 
-from ..utils import TldmWarning
+from ..utils import TldmWarning, known_length
+
+R = TypeVar("R")
 
 
 @contextmanager
@@ -31,8 +34,7 @@ def ensure_lock(tldm_class, lock_name="", lock=None):
 
 def _min_map_len(iterables) -> int | None:
     """Return the shortest known iterable length, or None if unknown."""
-    lengths = [n for it in iterables if (n := length_hint(it, -1)) >= 0]
-    return min(lengths) if lengths else None
+    return min((n for it in iterables if (n := known_length(it)) is not None), default=None)
 
 
 def _executor_map(PoolExecutor, fn, *iterables, _lock=None, _initializer=None, **tldm_kwargs):
@@ -41,7 +43,7 @@ def _executor_map(PoolExecutor, fn, *iterables, _lock=None, _initializer=None, *
 
     Parameters
     ----------
-    tldm_class  : [default: tldm.auto.tldm].
+    tldm_class  : [default: auto_tldm].
     max_workers  : [default: None].
     timeout  : [default: None].
     chunksize  : [default: 1].
@@ -59,7 +61,7 @@ def _executor_map(PoolExecutor, fn, *iterables, _lock=None, _initializer=None, *
             kwargs["total"] = min_len
     tldm_class = kwargs.pop("tldm_class", None)
     if tldm_class is None:
-        from ..std import tldm as tldm_class
+        from ..aliases import auto_tldm as tldm_class
     # completions arrive in bursts, so a smoothed rate would be erratic
     kwargs.setdefault("smoothing", 0.0)
     max_workers = kwargs.pop("max_workers", None)
@@ -82,6 +84,8 @@ def _executor_map(PoolExecutor, fn, *iterables, _lock=None, _initializer=None, *
             initargs=initargs,
             **pool_kwargs,
         ) as ex:
+            # only processes use `chunksize`, where each future is a list of results
+            is_chunked = chunksize > 1 and hasattr(ex, "_mp_context")
             pbar = tldm_class(**kwargs)
             cm = (
                 pbar
@@ -92,9 +96,15 @@ def _executor_map(PoolExecutor, fn, *iterables, _lock=None, _initializer=None, *
                 if hasattr(pbar, "update"):
                     orig_submit = ex.submit
 
+                    def on_done(fut):
+                        if not is_chunked:
+                            pbar.update()
+                        elif not fut.cancelled() and fut.exception() is None:
+                            pbar.update(len(fut.result()))
+
                     def patch_submit(*args, **inner_kwargs):
                         fut = orig_submit(*args, **inner_kwargs)
-                        fut.add_done_callback(lambda _: pbar.update())
+                        fut.add_done_callback(on_done)
                         return fut
 
                     ex.submit = patch_submit
@@ -181,7 +191,7 @@ tldm_class.set_lock(_InterpreterLock(interpreters.Queue({queue_id!r})))
     return exec, (code,)
 
 
-def thread_map(fn, *iterables, **tldm_kwargs):
+def thread_map(fn: Callable[..., R], *iterables: Iterable[Any], **tldm_kwargs: Any) -> list[R]:
     """
     Equivalent of `list(map(fn, *iterables))`
     driven by `concurrent.futures.ThreadPoolExecutor`.
@@ -201,7 +211,7 @@ def thread_map(fn, *iterables, **tldm_kwargs):
         Maximum number of submitted tasks whose results are not yet yielded.
         Requires Python>=3.14.
     tldm_class  : optional
-        `tldm` class to use for bars [default: tldm.std.tldm].
+        `tldm` class to use for bars [default: auto_tldm (automatically detected)].
     smoothing  : float, optional
         Passed to `tldm_class`. Defaults to 0 (overall average) since completions
         arrive in bursts.
@@ -211,7 +221,9 @@ def thread_map(fn, *iterables, **tldm_kwargs):
     return _executor_map(ThreadPoolExecutor, fn, *iterables, **tldm_kwargs)
 
 
-def interpreter_map(fn, *iterables, **tldm_kwargs):
+def interpreter_map(
+    fn: Callable[..., R], *iterables: Iterable[Any], **tldm_kwargs: Any
+) -> list[R]:
     """
     Equivalent of `list(map(fn, *iterables))`
     driven by `concurrent.futures.InterpreterPoolExecutor`. Requires Python>=3.14.
@@ -230,7 +242,7 @@ def interpreter_map(fn, *iterables, **tldm_kwargs):
 
     tldm_class = tldm_kwargs.get("tldm_class")
     if tldm_class is None:
-        from ..std import tldm as tldm_class
+        from ..aliases import auto_tldm as tldm_class
     queue = interpreters.create_queue()
     queue.put(None)
     return _executor_map(
@@ -243,7 +255,7 @@ def interpreter_map(fn, *iterables, **tldm_kwargs):
     )
 
 
-def process_map(fn, *iterables, **tldm_kwargs):
+def process_map(fn: Callable[..., R], *iterables: Iterable[Any], **tldm_kwargs: Any) -> list[R]:
     """
     Equivalent of `list(map(fn, *iterables))`
     driven by `concurrent.futures.ProcessPoolExecutor`.
@@ -270,7 +282,7 @@ def process_map(fn, *iterables, **tldm_kwargs):
     lock_name  : str, optional
         Member of `tldm_class.get_lock()` to use [default: mp_lock].
     tldm_class  : optional
-        `tldm` class to use for bars [default: tldm.std.tldm].
+        `tldm` class to use for bars [default: auto_tldm (automatically detected)].
     smoothing  : float, optional
         Passed to `tldm_class`. Defaults to 0 (overall average) since completions
         arrive in bursts.

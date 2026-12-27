@@ -162,7 +162,7 @@ pbar.close()
 - `training_tldm(...)` manages nested epoch and step bars with shared metrics, throughput, and phase timing helpers.
 - `tldm_asyncio` supports async iterables that expose `__anext__` directly or only `__aiter__`, and includes `gather(...)` / `as_completed(...)` helpers.
 - `thread_map(...)` and `process_map(...)` support common executor controls such as `max_workers`, `timeout`, `chunksize`, `buffersize`, `thread_name_prefix`, `max_tasks_per_child`, and `mp_context`.
-- `auto_tldm`, `trange`, the iterator helpers, and `tldm.pandas()` automatically select notebook widgets when `ipywidgets` is available.
+- `auto_tldm`, `trange`, `tldm_asyncio`, `training_tldm`, the iterator and concurrent helpers, and `tldm.pandas()` automatically select notebook widgets when `ipywidgets` is available.
 
 ---
 
@@ -413,6 +413,9 @@ Tradeoff: stronger smoothing makes output steadier but introduces a small lag af
 - **metric_window** : int, optional
   If set, numeric values passed to `set_metrics(...)` are smoothed over the most recent `metric_window` updates before being displayed.
 
+- **title** : bool, optional
+  If True, also show progress in the terminal's title or taskbar, if it supports the `OSC 9;4` escape sequence. It is cleared when the bar closes. [default: False]
+
 - **summary** : bool, optional
   If True, print a one-line final summary after the bar finishes using any active metric and timing summaries.
 
@@ -435,11 +438,11 @@ with tldm(total=100) as pbar:
 
 Cleanup and (if leave=False) remove the progressbar.
 
-### `clear(nomove=False)`
+### `clear(nolock=False)`
 
 Clear current bar display.
 
-### `refresh()`
+### `refresh(nolock=False, lock_args=None)`
 
 Force refresh the display of this bar.
 
@@ -791,7 +794,7 @@ TL;DM ships with several environment-aware helpers and optional integrations. So
 
 Install `tldm[notebook]` to enable widget-based rendering in Jupyter or IPython.
 
-`auto_tldm`, `trange`, `tenumerate`, `tzip`, `tmap`, `tproduct`, `tbatched`, and `tldm.pandas()` automatically select notebook widgets when `ipywidgets` is available. To force the widget backend explicitly, import the notebook class directly:
+`auto_tldm`, `trange`, `tenumerate`, `tzip`, `tmap`, `tproduct`, `tbatched`, `tchain`, `tpermutations`, `tcombinations`, `tldm_asyncio`, `training_tldm`, the concurrent helpers and `tldm.pandas()` automatically select notebook widgets when `ipywidgets` is available. To force the widget backend explicitly, import the notebook class directly:
 
 ```python
 from tldm.notebook import tldm as notebook_tldm

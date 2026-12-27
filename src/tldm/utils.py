@@ -7,9 +7,10 @@ import math
 import os
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from functools import wraps
+from operator import length_hint
 from typing import Any, TextIO, TypeVar, cast
 from warnings import warn
 from weakref import proxy
@@ -19,7 +20,12 @@ from colorama import Fore, Style, init, just_fix_windows_console
 CUR_OS = sys.platform
 IS_WIN = CUR_OS.startswith(("win32", "cygwin"))
 IS_NIX = CUR_OS.startswith(("aix", "linux", "darwin", "freebsd"))
-RE_ANSI = re.compile(r"\x1b\[[;\d]*[A-Za-z]")
+# CSI sequences (e.g. colours) and OSC sequences (e.g. titles and hyperlinks)
+RE_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+# ConEmu sequences for showing progress in the title/taskbar
+OSC_PROGRESS = "\x1b]9;4;1;%d\x07"
+OSC_PROGRESS_CLEAR = "\x1b]9;4;0\x07"
+RE_NEWLINE = re.compile(r"[\r\n]+")
 # printable ASCII and the block elements used to draw bars: always one cell each
 RE_SINGLE_WIDTH = re.compile(r"[\x20-\x7e\u2580-\u259f]*")
 T = TypeVar("T")
@@ -106,10 +112,24 @@ class DisableOnWriteError(ObjectWrapper):
         return bool(self._wrapped == getattr(other, "_wrapped", other))
 
 
+def known_length(iterable: Iterable[Any]) -> int | None:
+    """Return the (estimated) length of an iterable, or None if unavailable."""
+    try:
+        length = length_hint(iterable, -1)
+    except OverflowError:  # longer than `sys.maxsize`
+        return None
+    return length if length >= 0 else None
+
+
+def _data_length(data: Any) -> int:
+    """Length of the data in bytes (or characters), where None means no data."""
+    if data is None:
+        return 0
+    return data.nbytes if isinstance(data, memoryview) else len(data)
+
+
 class CallbackIOWrapper(ObjectWrapper):
-    def __init__(
-        self, callback: Callable[[int], None], stream: TextIO, method: str = "read"
-    ) -> None:
+    def __init__(self, callback: Callable[[int], Any], stream: Any, method: str = "read") -> None:
         """
         Wrap a given `file`-like object's `read()` or `write()` to report
         lengths to the given `callback`
@@ -121,7 +141,8 @@ class CallbackIOWrapper(ObjectWrapper):
             @wraps(func)
             def write(data, *args, **kwargs):
                 res = func(data, *args, **kwargs)
-                callback(len(data))
+                # unbuffered streams may write (and report) less than requested
+                callback(res if type(res) is int else _data_length(data))
                 return res
 
             self.wrapper_setattr("write", write)
@@ -130,7 +151,7 @@ class CallbackIOWrapper(ObjectWrapper):
             @wraps(func)
             def read(*args, **kwargs):
                 data = func(*args, **kwargs)
-                callback(len(data))
+                callback(_data_length(data))
                 return data
 
             self.wrapper_setattr("read", read)
@@ -304,6 +325,13 @@ def disp_len(data: str) -> int:
     return _wcswidth_tolerant(RE_ANSI.sub("", data))
 
 
+def _trim_text(text: str, length: int) -> str:
+    """Trim a string without ANSI control characters."""
+    while text and _wcswidth_tolerant(text) > length:
+        text = text[:-1]
+    return text
+
+
 def disp_trim(data: str, length: int) -> str:
     """
     Trim a string which may contain ANSI control characters.
@@ -311,12 +339,18 @@ def disp_trim(data: str, length: int) -> str:
     if len(data) == disp_len(data):
         return data[:length]
 
-    ansi_present = bool(RE_ANSI.search(data))
-    while disp_len(data) > length:  # carefully delete one char at a time
-        data = data[:-1]
-    if ansi_present and bool(RE_ANSI.search(data)):
+    trimmed = []
+    end = 0
+    for match in RE_ANSI.finditer(data):
+        text = _trim_text(data[end : match.start()], length)
+        length -= _wcswidth_tolerant(text)
+        # keep every sequence, so that e.g. hyperlinks are still closed
+        trimmed += text, match.group()
+        end = match.end()
+    data = "".join(trimmed) + _trim_text(data[end:], length)
+    if "\x1b[" in data and not data.endswith("\033[0m"):
         # assume ANSI reset is required
-        return data if data.endswith("\033[0m") else data + "\033[0m"
+        data += "\033[0m"
     return data
 
 
@@ -441,7 +475,7 @@ class Bar:
                 )
             else:
                 raise KeyError
-        except (KeyError, AttributeError):
+        except (KeyError, AttributeError, ValueError):
             warn(
                 "Unknown colour (%s); valid choices: [hex (#00ff00), %s]"
                 % (value, ", ".join(self.COLOURS)),
@@ -498,6 +532,8 @@ def format_sizeof(num: float, divisor: float = 1000) -> str:
     """
     if num == 0:
         return "0"
+    if not math.isfinite(num):
+        return str(num)
 
     # Use binary SI prefixes (Ki, Mi, Gi) when divisor is 1024
     # Use decimal SI prefixes (k, M, G) when divisor is 1000
@@ -511,7 +547,7 @@ def format_sizeof(num: float, divisor: float = 1000) -> str:
     exponent = int(round(math.log(abs(num), divisor), 4))
 
     # Clamp the exponent to the number of available units to avoid an IndexError
-    exponent = min(exponent, len(units) - 1)
+    exponent = max(0, min(exponent, len(units) - 1))
 
     # Scale the number and select the correct unit
     num_scaled = num / (divisor**exponent)
@@ -538,8 +574,10 @@ def format_interval(t: float) -> str:
     Returns
     -------
     out  : str
-        [[Dd ]H:]MM:SS
+        [[Dd ]H:]MM:SS, or "?" if not finite.
     """
+    if not math.isfinite(t):
+        return "?"
     sign = "-" if t < 0 else ""
     mins, s = divmod(abs(int(t)), 60)
     h, m = divmod(mins, 60)
@@ -566,7 +604,14 @@ def format_num(n: int | float) -> str:
     out  : str
         Formatted number.
     """
-    f = f"{n:.3g}".replace("e+0", "e+").replace("e-0", "e-")
+    if isinstance(n, bool):
+        return str(n)
+    try:
+        n = n if abs(n) < float("inf") else float(n)
+        f = f"{n:.3g}"
+    except OverflowError:  # integer too large for a float
+        return str(n)
+    f = f.replace("e+0", "e+").replace("e-0", "e-")
     n_str = str(n)
     return f if len(f) < len(n_str) else n_str
 
@@ -616,6 +661,7 @@ def format_meter(
     title: bool = False,
     remaining_s: float | None = None,
     rate_format: str = "5.2f",
+    raw_prefix: bool = False,
     **extra_kwargs: Any,
 ) -> str:
     """
@@ -683,11 +729,18 @@ def format_meter(
         `n`, `total`, and `rate`.
     rate_format  : str, optional
         Format specifier for the displayed rate [default: "5.2f"].
+    raw_prefix  : bool, optional
+        If True, don't add ": " after `prefix` [default: False].
 
     Returns
     -------
     out  : Formatted meter and stats, ready to display.
     """
+
+    # line breaks would prevent the bar from being redrawn in place
+    prefix = RE_NEWLINE.sub(" ", prefix) if prefix else ""
+    if isinstance(postfix, str):
+        postfix = RE_NEWLINE.sub(" ", postfix)
 
     # sanity check: total
     if total == float("inf"):
@@ -701,6 +754,7 @@ def format_meter(
         if total:
             total *= unit_scale
         n *= unit_scale
+        initial *= unit_scale
         if rate:
             rate *= unit_scale  # by default rate = self.avg_dn / self.avg_dt
         unit_scale = False
@@ -767,12 +821,11 @@ def format_meter(
         eta_dt = datetime.max
 
     # format the stats displayed to the left and right sides of the bar
-    if prefix:
-        # old prefix setup work around
-        bool_prefix_colon_already = prefix[-2:] == ": "
-        l_bar = prefix if bool_prefix_colon_already else prefix + ": "
-    else:
-        l_bar = ""
+    has_colon = prefix.endswith(": ")
+    l_bar = prefix if raw_prefix or has_colon or not prefix else prefix + ": "
+    if bar_format and (has_colon or not prefix):
+        # avoid a duplicate colon, or one after an empty `{desc}`
+        bar_format = bar_format.replace("{desc}: ", "{desc}")
 
     r_bar = f"| {n_fmt}/{total_fmt} [{elapsed_str}<{remaining_str}, {rate_fmt}{postfix}]"
 
@@ -816,28 +869,22 @@ def format_meter(
             percentage = 99
 
         if title:
-            OSC_PROGRESS = "\x1b]9;4;1;"
-            OSC_END = "\7"
-            l_bar += f"{OSC_PROGRESS}{round(percentage)}{OSC_END}{percentage:3.0f}%|"
+            l_bar += f"{OSC_PROGRESS % round(percentage)}{percentage:3.0f}%|"
         else:
             l_bar += f"{percentage:3.0f}%|"
 
-        if ncols == 0:
+        if ncols == 0 and not bar_format:
             return l_bar[:-1] + r_bar[1:]
 
         format_dict.update(l_bar=l_bar)
         if bar_format:
             format_dict.update(percentage=percentage)
-
-            # auto-remove colon for empty `{desc}`
-            if not prefix:
-                bar_format = bar_format.replace("{desc}: ", "")
         else:
             bar_format = "{l_bar}{bar}{r_bar}"
 
         bar_replacer = FormatReplace()
         nobar = bar_format.format(bar=bar_replacer, **format_dict)
-        if not bar_replacer.format_called:
+        if ncols == 0 or not bar_replacer.format_called:
             return disp_trim(nobar, ncols) if ncols else nobar
 
         # Formatting progress bar space available for bar's display
@@ -859,7 +906,7 @@ def format_meter(
 
         bar_replacer = FormatReplace()
         nobar = bar_format.format(bar=bar_replacer, **format_dict)
-        if not bar_replacer.format_called:
+        if ncols == 0 or not bar_replacer.format_called:
             return disp_trim(nobar, ncols) if ncols else nobar
 
         full_bar = Bar(
@@ -872,10 +919,7 @@ def format_meter(
         return disp_trim(res, ncols) if ncols else res
     else:
         # no total: no progressbar, ETA, just progress stats
-        meter = (
-            f"{(prefix + ': ') if prefix else ''}"
-            f"{n_fmt}{unit} [{elapsed_str}, {rate_fmt}{postfix}]"
-        )
+        meter = f"{l_bar}{n_fmt}{unit} [{elapsed_str}, {rate_fmt}{postfix}]"
         return disp_trim(meter, ncols) if ncols else meter
 
 

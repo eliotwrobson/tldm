@@ -28,7 +28,7 @@ class TldmLoggingHandler(logging.StreamHandler):
     def emit(self, record: logging.LogRecord) -> None:
         try:
             msg = self.format(record)
-            self.tldm_class.write(msg, file=self.stream)
+            self.tldm_class.write(msg, file=self.stream, end=self.terminator)
             self.flush()
         except (KeyboardInterrupt, SystemExit):
             raise
@@ -39,10 +39,10 @@ class TldmLoggingHandler(logging.StreamHandler):
 def _is_console_logging_handler(
     handler: logging.Handler,
 ) -> TypeGuard[logging.StreamHandler]:
-    return isinstance(handler, logging.StreamHandler) and handler.stream in {
+    return isinstance(handler, logging.StreamHandler) and handler.stream in (
         sys.stdout,
         sys.stderr,
-    }
+    )
 
 
 def _redirect_handler(handler: logging.Handler, tldm_class: "type[std_tldm]") -> logging.Handler:
@@ -53,6 +53,7 @@ def _redirect_handler(handler: logging.Handler, tldm_class: "type[std_tldm]") ->
     tldm_handler.setFormatter(handler.formatter)
     tldm_handler.setLevel(handler.level)
     tldm_handler.stream = handler.stream
+    tldm_handler.terminator = handler.terminator
     # Copy filters from original handler (issue #1581)
     for f in handler.filters:
         tldm_handler.addFilter(f)

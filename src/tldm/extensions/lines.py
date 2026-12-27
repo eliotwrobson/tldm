@@ -2,13 +2,16 @@
 Line-oriented progress for log files and consoles without cursor control.
 """
 
-from typing import Any
+from collections.abc import Iterable
+from typing import Any, TypeVar
 
 from ..std import tldm as std_tldm
 from ..utils import get_ema_func
 
+T = TypeVar("T")
 
-class LineTldm(std_tldm):
+
+class LineTldm(std_tldm[T]):
     """
     Print each progress update on its own line instead of redrawing a bar.
 
@@ -21,7 +24,11 @@ class LineTldm(std_tldm):
     """
 
     def __init__(
-        self, iterable: Any = None, *args: Any, mininterval: float = 10.0, **kwargs: Any
+        self,
+        iterable: Iterable[T] | None = None,
+        *args: Any,
+        mininterval: float = 10.0,
+        **kwargs: Any,
     ) -> None:
         kwargs["gui"] = True  # don't create the in-place status printer
         self._last_line_t = 0.0

@@ -106,7 +106,7 @@ class TMonitor(Thread):
                 if instances != self.get_instances():  # pragma: nocover
                     warn(
                         "Set changed size during iteration"
-                        + " (see https://github.com/tldm/tldm/issues/481)",
+                        + " (see https://github.com/tqdm/tqdm/issues/481)",
                         TldmSynchronisationWarning,
                         stacklevel=2,
                     )

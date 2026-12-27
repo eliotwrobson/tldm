@@ -58,7 +58,7 @@ def tldm_pandas(**tldm_kwargs: Any) -> None:
     tldm_kwargs = tldm_kwargs.copy()
 
     def inner_generator(df_function="apply"):
-        def inner(df, func, **kwargs):
+        def inner(df, func, *args, **kwargs):
             """
             Parameters
             ----------
@@ -66,12 +66,12 @@ def tldm_pandas(**tldm_kwargs: Any) -> None:
                 Data (may be grouped).
             func  : function
                 To be applied on the (grouped) data.
-            **kwargs  : optional
+            *args, **kwargs  : optional
                 Transmitted to `df.apply()`.
             """
 
             # Precompute total iterations
-            total = tldm_kwargs.pop("total", getattr(df, "ngroups", None))
+            total = tldm_kwargs.get("total", getattr(df, "ngroups", None))
             if total is None:  # not grouped
                 if df_function in ("applymap", "map"):  # elementwise
                     total = df.size
@@ -79,18 +79,15 @@ def tldm_pandas(**tldm_kwargs: Any) -> None:
                     total = len(df)
                 elif _Rolling_and_Expanding is None or not isinstance(df, _Rolling_and_Expanding):
                     # DataFrame or Panel
-                    axis = kwargs.get("axis", 0)
-                    if axis == "index":
-                        axis = 0
-                    elif axis == "columns":
-                        axis = 1
-                    # when axis=0, total is shape[axis1]
-                    total = df.size // df.shape[axis]
+                    axis = kwargs.get("axis", args[0] if args else 0)
+                    # when axis=0, total is the number of columns
+                    total = df.shape[0 if axis in (1, "columns") else 1]
 
             # Init bar
             from ..aliases import auto_tldm
 
-            t = auto_tldm(total=total, **tldm_kwargs)
+            bar_kwargs: dict[str, Any] = {**tldm_kwargs, "total": total}
+            t = auto_tldm(**bar_kwargs)
 
             # Try to use pandas' is_builtin_func if available (optimization)
             # This was removed in pandas 3.0, so we need to handle both cases
@@ -121,7 +118,7 @@ def tldm_pandas(**tldm_kwargs: Any) -> None:
             if method == "applymap" and not hasattr(df, method):
                 method = "map"  # renamed in pandas 2.1, and since removed
             try:
-                return getattr(df, method)(wrapper, **kwargs)
+                return getattr(df, method)(wrapper, *args, **kwargs)
             finally:
                 t.close()
 

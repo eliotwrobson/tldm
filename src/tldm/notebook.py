@@ -7,8 +7,9 @@ Includes a default `range` iterator printing to `stderr`.
 # import compatibility functions and utilities
 import re
 import sys
+from collections.abc import Iterable, Iterator
 from html import escape
-from typing import Any, TextIO, cast
+from typing import Any, TextIO, TypeVar, cast
 from weakref import proxy
 
 # to inherit from the tldm class
@@ -28,6 +29,8 @@ except ImportError:
     HTML = cast(Any, None)
     display = cast(Any, None)
 
+
+T = TypeVar("T")
 
 WARN_NOIPYW = (
     "IProgress not found. Please update jupyter and ipywidgets."
@@ -58,7 +61,7 @@ class TldmHBox(HBox):
         pp.text(self.__repr__(True))
 
 
-class tldm_notebook(std_tldm):
+class tldm_notebook(std_tldm[T]):
     """
     Experimental IPython/Jupyter Notebook widget using tldm!
     """
@@ -199,7 +202,7 @@ class tldm_notebook(std_tldm):
         if hasattr(self, "container"):
             self.container.children[-2].style.bar_color = bar_color
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
+    def __init__(self, iterable: Iterable[T] | None = None, *args: Any, **kwargs: Any) -> None:
         """
         Supports the usual `tldm.tldm` parameters as well as those listed below.
 
@@ -216,6 +219,7 @@ class tldm_notebook(std_tldm):
 
         # Initialize parent class + avoid printing by using gui=True
         kwargs["gui"] = True
+        kwargs["title"] = False  # not a terminal
         # convert disable = None to False
         kwargs["disable"] = bool(kwargs.get("disable", False))
         colour = kwargs.pop("colour", None)
@@ -224,7 +228,7 @@ class tldm_notebook(std_tldm):
         ncols = kwargs.get("ncols")
         if not isinstance(ncols, int):
             kwargs["ncols"] = None
-        super().__init__(*args, **kwargs)
+        super().__init__(iterable, *args, **kwargs)
         if self.disable or not kwargs["gui"]:
             self.disp = lambda *_, **__: None
             return
@@ -256,7 +260,7 @@ class tldm_notebook(std_tldm):
         # Print initial bar state
         self.display(check_delay=False)
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[T]:
         try:
             it = super().__iter__()
             # return super(tldm...) will not catch exception
@@ -268,7 +272,7 @@ class tldm_notebook(std_tldm):
         # NB: don't `finally: close()`
         # since this could be a shared bar which the user will `reset()`
 
-    def update(self, n: int | float = 1) -> None:
+    def update(self, n: int | float = 1) -> bool | None:
         try:
             return super().update(n=n)
         # NB: except ... [ as ...] breaks IPython async KeyboardInterrupt
@@ -288,7 +292,7 @@ class tldm_notebook(std_tldm):
         # in manual mode: if n < total, things probably got wrong
         pos = abs(self.pos)
         leave = pos == 0 if self.leave is None else self.leave
-        if self.total and self.n < self.total:
+        if self._close_with_exception or (self.total and self.n < self.total):
             self.disp(bar_style="danger", check_delay=False)
         else:
             if leave:

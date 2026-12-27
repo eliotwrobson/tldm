@@ -7,7 +7,7 @@ import copy
 import signal
 import sys
 from collections import OrderedDict, defaultdict, deque
-from collections.abc import Generator, Iterable, Iterator
+from collections.abc import Generator, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from functools import total_ordering
@@ -21,6 +21,7 @@ from warnings import warn
 from weakref import WeakSet
 
 from tldm.utils import (
+    OSC_PROGRESS_CLEAR,
     CallbackIOWrapper,
     DisableOnWriteError,
     TldmWarning,
@@ -33,6 +34,7 @@ from tldm.utils import (
     format_num,
     get_ema_func,
     get_status_printer,
+    known_length,
 )
 
 from ._monitor import TMonitor
@@ -122,10 +124,6 @@ class TldmDefaultWriteLock:
 
     def __exit__(self, *args: Any) -> None:
         self.release()
-
-    def __del__(self) -> None:
-        if getattr(TldmDefaultWriteLock, "mp_lock", None) is not None:
-            del TldmDefaultWriteLock.mp_lock
 
     @classmethod
     def create_mp_lock(cls) -> None:
@@ -263,6 +261,15 @@ class tldm(Generic[T]):
         and expose `cpu_elapsed` and `cpu_elapsed_s` for custom
         `bar_format` strings. Wall-clock timing still drives ETA,
         elapsed, and rate calculations. [default: False].
+    title  : bool, optional
+        If True, also show progress in the terminal's title or taskbar, if it
+        supports the OSC 9;4 escape sequence [default: False].
+    metric_window  : int, optional
+        If set, display numeric values passed to `set_metrics` and
+        `set_throughput` as an average over this many calls.
+    summary  : bool, optional
+        If True, print a one-line summary of metrics and timings after the bar
+        is closed [default: False].
     rate_format  : str, optional
         Format specifier for the displayed rate, e.g. "5.0f" for no decimals.
         Ignored if `unit_scale` is True [default: "5.2f"].
@@ -403,11 +410,11 @@ class tldm(Generic[T]):
         """
         fp = file if file is not None else sys.stdout
 
+        if not nolock:
+            cls.get_lock().acquire()
+        inst_cleared = []
         try:
-            if not nolock:
-                cls.get_lock().acquire()
             # Clear all bars
-            inst_cleared = []
             for inst in getattr(cls, "_instances", []):
                 # Clear instance if in the target output file
                 # or if write output + tldm output are both either
@@ -422,12 +429,14 @@ class tldm(Generic[T]):
                     inst.clear(nolock=True)
                     inst_cleared.append(inst)
             yield
-            # Force refresh display of bars we cleared
-            for inst in inst_cleared:
-                inst.refresh(nolock=True)
         finally:
-            if not nolock:
-                cls._lock.release()
+            try:
+                # Force refresh display of bars we cleared
+                for inst in inst_cleared:
+                    inst.refresh(nolock=True)
+            finally:
+                if not nolock:
+                    cls._lock.release()
 
     @classmethod
     def set_lock(cls, lock: TldmDefaultWriteLock) -> None:
@@ -437,11 +446,20 @@ class tldm(Generic[T]):
     @classmethod
     def _register_resize_handler(cls) -> None:
         """Register SIGWINCH handler for dynamic ncols support (called once)."""
-        if not cls._resize_handler_registered:
-            cls._resize_handler_registered = True
-            # Some systems, like Windows, do not have SIGWINCH
-            with suppress(AttributeError):
-                signal.signal(signal.SIGWINCH, _resize_signal_handler)
+        if tldm._resize_handler_registered:
+            return
+        # Some systems, like Windows, do not have SIGWINCH, and handlers can only be
+        # set from the main thread (in which case, a later bar may succeed)
+        with suppress(AttributeError, ValueError):
+            previous = signal.getsignal(signal.SIGWINCH)
+
+            def handler(signalnum: int, frame: Any) -> None:
+                _resize_signal_handler(signalnum, frame)
+                if callable(previous):
+                    previous(signalnum, frame)
+
+            signal.signal(signal.SIGWINCH, handler)
+            tldm._resize_handler_registered = True
 
     @classmethod
     def get_lock(cls) -> TldmDefaultWriteLock:
@@ -459,7 +477,7 @@ class tldm(Generic[T]):
         iterable: Iterable[T] | None = None,
         desc: str | None = None,
         total: int | float | None = None,
-        leave: bool = True,
+        leave: bool | None = True,
         file: TextIO | None = None,
         ncols: int | None = None,
         mininterval: float = 0.1,
@@ -468,7 +486,7 @@ class tldm(Generic[T]):
         ascii: bool | str | None = None,
         disable: bool | None = False,
         unit: str = "it",
-        unit_scale: bool = False,
+        unit_scale: bool | int | float = False,
         dynamic_ncols: bool = False,
         smoothing: float = 0.3,
         eta_smoothing: float = 0.0,
@@ -494,6 +512,8 @@ class tldm(Generic[T]):
         # NOTE must set this here first to avoid issues with changing sys.stderr
         if file is None:
             file = sys.stderr
+            if file is None:  # no console, e.g. `pythonw` or a windowed PyInstaller app
+                disable = True
 
         file = cast(TextIO, DisableOnWriteError(file, tldm_instance=self))
 
@@ -502,6 +522,7 @@ class tldm(Generic[T]):
 
         self.gui = gui
         self.desc = desc or ""
+        self._raw_desc = False
         self.postfix = None
         self.metric_window = metric_window
         self._time = time
@@ -509,9 +530,7 @@ class tldm(Generic[T]):
         self._cpu_time = process_time if cpu_time else None
 
         if total is None and iterable is not None:
-            total = length_hint(iterable)
-            if total == 0:
-                total = None
+            total = known_length(iterable) or None
 
         if disable:
             self.iterable = iterable
@@ -591,6 +610,7 @@ class tldm(Generic[T]):
         self._ema_dt = get_ema_func(smoothing)
         self._ema_miniters = get_ema_func(smoothing)
         self._ema_eta = get_ema_func(eta_smoothing)
+        self._ema_eta_n: int | float | None = None  # last `n` included in the above
         self.bar_format = bar_format
         self.rate_format = rate_format
         self._reset_stats()
@@ -599,9 +619,9 @@ class tldm(Generic[T]):
         self.complete_bar_on_early_finish = complete_bar_on_early_finish
         self._close_with_exception = False
         if postfix:
-            try:
-                self.set_postfix(refresh=False, **postfix)
-            except TypeError:
+            if isinstance(postfix, Mapping):
+                self.set_postfix(postfix, refresh=False)
+            else:
                 self.postfix = postfix
 
         # Init the iterations counters
@@ -618,7 +638,7 @@ class tldm(Generic[T]):
         if not gui:
             self.sp = get_status_printer(self.fp)
         # Init the time counter
-        self.last_pause_t = 0.0
+        self._shown = False
         # NB: Avoid race conditions by setting start_t at the very end of init
         self._reset_timers()
         if not gui and delay <= 0:
@@ -645,13 +665,14 @@ class tldm(Generic[T]):
 
     def _reset_timers(self) -> None:
         """Restart the wall-clock and CPU timers."""
+        self.last_pause_t = 0.0
         self.last_cpu_pause_t = 0.0
         self.cpu_start_t = self._cpu_time() if self._cpu_time is not None else None
         self.last_print_t = self.start_t = self._time()
 
     def __bool__(self) -> bool:
         if self.total is not None:
-            return self.total > 0
+            return bool(self.total > 0)
         if self.iterable is None:
             raise TypeError("bool() undefined when iterable == total == None")
         return bool(self.iterable)
@@ -858,7 +879,7 @@ class tldm(Generic[T]):
                 self._close_with_exception = True
             self.close()
 
-    def update(self, n: int | float = 1) -> None:
+    def update(self, n: int | float = 1) -> bool | None:
         """
         Manually update the progressbar, useful for streams
         such as reading files.
@@ -885,7 +906,7 @@ class tldm(Generic[T]):
             True if a `display()` was triggered.
         """
         if self.disable:
-            return
+            return None
 
         if n < 0:
             self.last_print_n += n  # for auto-refresh logic to work
@@ -923,6 +944,8 @@ class tldm(Generic[T]):
                 # Store old values for next call
                 self.last_print_n = self.n
                 self.last_print_t = cur_t
+                return True
+        return None
 
     def close(self) -> None:
         """Cleanup and (if leave=False) close the progressbar."""
@@ -935,7 +958,7 @@ class tldm(Generic[T]):
         try:
             if (completion_total := self._get_completion_total()) is not None:
                 self.n = completion_total
-            if self.last_print_t < self.start_t + self.delay:
+            if self.last_print_t < self.start_t + self.delay and not self._shown:
                 # haven't ever displayed; nothing to clear
                 return
 
@@ -970,6 +993,10 @@ class tldm(Generic[T]):
                     fp_write(summary_msg)
                     fp_write("\n")
 
+            if self.title:  # after the last redraw, which sets it
+                fp_write(OSC_PROGRESS_CLEAR)
+                self.fp.flush()
+
         finally:
             # decrement instance pos and remove from internal set
             self._decr_instances(self)
@@ -1002,12 +1029,19 @@ class tldm(Generic[T]):
             if not self.gui:
                 self.fp.write("\n")
 
+    def _elapsed(self) -> tuple[float, float | None]:
+        """Return the wall-clock and CPU time since starting, excluding pauses."""
+        paused = self.last_pause_t != 0.0
+        elapsed_s = (self.last_pause_t if paused else self._time()) - self.start_t
+        cpu_elapsed_s = None
+        if self._cpu_time is not None and self.cpu_start_t is not None:
+            cpu_t = self.last_cpu_pause_t if paused else self._cpu_time()
+            cpu_elapsed_s = cpu_t - self.cpu_start_t
+        return elapsed_s, cpu_elapsed_s
+
     def summary_dict(self) -> dict[str, Any]:
         """Return the current summary state as plain data."""
-        elapsed_s = self._time() - self.start_t if hasattr(self, "start_t") else None
-        cpu_elapsed_s = None
-        if self.cpu_time and self._cpu_time is not None and self.cpu_start_t is not None:
-            cpu_elapsed_s = self._cpu_time() - self.cpu_start_t
+        elapsed_s, cpu_elapsed_s = self._elapsed()
 
         timings: dict[str, dict[str, Any]] = {}
         for name, stats in self.timings.items():
@@ -1134,7 +1168,7 @@ class tldm(Generic[T]):
 
     def refresh(self, nolock: bool = False, lock_args: tuple | None = None) -> None:
         """
-        Force refresh the display of this bar.
+        Force refresh the display of this bar (unless still within `delay`).
 
         Parameters
         ----------
@@ -1147,6 +1181,9 @@ class tldm(Generic[T]):
         """
         if self.disable:
             return
+        if self.delay > 0 and self._time() < self.start_t + self.delay:
+            return
+        self._shown = True
 
         if not nolock:
             if lock_args:
@@ -1218,6 +1255,7 @@ class tldm(Generic[T]):
         total  : int or float, optional. Total to use for the new bar.
         """
         self.n = 0
+        self.initial = 0
         if total is not None:
             self.total = total
         self._reset_stats()
@@ -1229,6 +1267,7 @@ class tldm(Generic[T]):
         self._ema_dt = get_ema_func(self.smoothing)
         self._ema_miniters = get_ema_func(self.smoothing)
         self._ema_eta = get_ema_func(self.eta_smoothing)
+        self._ema_eta_n = None
         self.refresh()
 
     def set_description(self, desc: str | None = None, refresh: bool = True) -> None:
@@ -1242,12 +1281,14 @@ class tldm(Generic[T]):
             Forces refresh [default: True].
         """
         self.desc = desc + ": " if desc else ""
+        self._raw_desc = False
         if refresh:
             self.refresh()
 
     def set_description_str(self, desc: str | None = None, refresh: bool = True) -> None:
         """Set/modify description without ': ' appended."""
         self.desc = desc or ""
+        self._raw_desc = True
         if refresh:
             self.refresh()
 
@@ -1504,7 +1545,7 @@ class tldm(Generic[T]):
         # Preprocess stats according to datatype
         for key in postfix:
             # Number: limit the length of the string
-            if isinstance(postfix[key], Number):
+            if isinstance(postfix[key], Number) and not isinstance(postfix[key], bool):
                 postfix[key] = format_num(postfix[key])
             # Else for any other type, try to get the string conversion
             elif not isinstance(postfix[key], str):
@@ -1539,9 +1580,7 @@ class tldm(Generic[T]):
             )
         if self.force_dynamic_ncols_update and self.dynamic_ncols_func:
             self.ncols, self.nrows = self.dynamic_ncols_func(self.fp)
-        cpu_elapsed_s = None
-        if self._cpu_time is not None and self.cpu_start_t is not None:
-            cpu_elapsed_s = self._cpu_time() - self.cpu_start_t
+        elapsed, cpu_elapsed_s = self._elapsed()
         display_postfix = self.postfix
         active_phase = self._active_sections[-1] if self._active_sections else None
         display_parts: list[Any] = []
@@ -1567,14 +1606,16 @@ class tldm(Generic[T]):
         timings = defaultdict(_default_timing_stats, self.timings)
         ema_dt = self._ema_dt()
         rate = self._ema_dn() / ema_dt if ema_dt else None
-        elapsed = self._time() - self.start_t if hasattr(self, "start_t") else 0
         # infinite total behaves like unknown total
         total = None if self.total == float("inf") else self.total
         # without a smoothed rate, estimate from the overall average
         eta_rate = rate or ((self.n - self.initial) / elapsed if elapsed else None)
         remaining_s = max((total - self.n) / eta_rate, 0) if eta_rate and total else 0
         if eta_rate and total is not None and self.eta_smoothing:
-            remaining_s = self._ema_eta(remaining_s)
+            # only include each estimate once, regardless of how often this is read
+            is_new = self.n != self._ema_eta_n
+            self._ema_eta_n = self.n
+            remaining_s = self._ema_eta(remaining_s) if is_new else self._ema_eta()
         if eta_rate and total is not None:
             try:
                 eta = datetime.now() + timedelta(seconds=remaining_s)
@@ -1595,6 +1636,7 @@ class tldm(Generic[T]):
             "ncols": self.ncols,
             "nrows": self.nrows,
             "prefix": self.desc,
+            "raw_prefix": self._raw_desc,
             "ascii": self.ascii,
             "unit": self.unit,
             "unit_scale": self.unit_scale,
@@ -1660,17 +1702,18 @@ class tldm(Generic[T]):
     @contextmanager
     def wrapattr(
         cls,
-        stream: TextIO,
+        stream: Any,
         method: Literal["read", "write"],
         total: int | float | None = None,
         bytes: bool = True,
         **tldm_kwargs: Any,
-    ):
-        # TODO add return type
+    ) -> Generator[Any]:
         """
         stream  : file-like object.
         method  : str, "read" or "write". The result of `read()` and
             the first argument of `write()` should have a `len()`.
+        bytes  : bool, optional
+            If True, default to displaying units of (binary multiples of) bytes.
 
         >>> with tldm.wrapattr(file_obj, "read", total=file_obj.size) as fobj:
         ...     while True:
@@ -1678,9 +1721,7 @@ class tldm(Generic[T]):
         ...         if not chunk:
         ...             break
         """
+        if bytes:
+            tldm_kwargs = {"unit": "B", "unit_scale": True, "unit_divisor": 1024, **tldm_kwargs}
         with cls(total=total, **tldm_kwargs) as t:
-            if bytes:
-                t.unit = "B"
-                t.unit_scale = True
-                t.unit_divisor = 1024
             yield CallbackIOWrapper(t.update, stream, method)

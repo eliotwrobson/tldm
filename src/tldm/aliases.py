@@ -2,10 +2,10 @@ import itertools
 import math
 import sys
 from collections.abc import Callable, Iterable, Iterator
-from operator import length_hint
-from typing import Any, TypeVar
+from typing import Any, TypeVar, overload
 
 from .std import tldm
+from .utils import known_length
 
 __all__ = [
     "tenumerate",
@@ -22,6 +22,8 @@ __all__ = [
 
 
 T = TypeVar("T")
+T2 = TypeVar("T2")
+T3 = TypeVar("T3")
 R = TypeVar("R")
 
 
@@ -88,9 +90,23 @@ def tenumerate(
     return enumerate(tldm_class(iterable, total=total, **tldm_kwargs), start)
 
 
+@overload
+def tzip(iter1: Iterable[T], **tldm_kwargs: Any) -> Iterator[tuple[T]]: ...
+@overload
 def tzip(
-    iter1: Iterable[T], *iter2plus: Iterable[Any], **tldm_kwargs: Any
-) -> Iterator[tuple[T, ...]]:
+    iter1: Iterable[T], iter2: Iterable[T2], /, **tldm_kwargs: Any
+) -> Iterator[tuple[T, T2]]: ...
+@overload
+def tzip(
+    iter1: Iterable[T], iter2: Iterable[T2], iter3: Iterable[T3], /, **tldm_kwargs: Any
+) -> Iterator[tuple[T, T2, T3]]: ...
+@overload
+def tzip(
+    iter1: Iterable[Any], *iter2plus: Iterable[Any], **tldm_kwargs: Any
+) -> Iterator[tuple[Any, ...]]: ...
+def tzip(
+    iter1: Iterable[Any], *iter2plus: Iterable[Any], **tldm_kwargs: Any
+) -> Iterator[tuple[Any, ...]]:
     """
     Equivalent of builtin `zip`.
 
@@ -102,6 +118,9 @@ def tzip(
     tldm_class = kwargs.pop("tldm_class", None)
     if tldm_class is None:
         tldm_class = auto_tldm
+    lengths = [n for it in (iter1, *iter2plus) if (n := known_length(it)) is not None]
+    if lengths:
+        kwargs.setdefault("total", min(lengths))
     yield from zip(tldm_class(iter1, **kwargs), *iter2plus)
 
 
@@ -117,7 +136,21 @@ def tmap(function: Callable[..., R], *sequences: Iterable[Any], **tldm_kwargs: A
         yield function(*i)
 
 
-def tproduct(*iterables: Iterable[T], **tldm_kwargs: Any) -> Iterator[tuple[T, ...]]:
+@overload
+def tproduct(
+    *iterables: Iterable[T], repeat: int, **tldm_kwargs: Any
+) -> Iterator[tuple[T, ...]]: ...
+@overload
+def tproduct(
+    iter1: Iterable[T], iter2: Iterable[T2], /, **tldm_kwargs: Any
+) -> Iterator[tuple[T, T2]]: ...
+@overload
+def tproduct(
+    iter1: Iterable[T], iter2: Iterable[T2], iter3: Iterable[T3], /, **tldm_kwargs: Any
+) -> Iterator[tuple[T, T2, T3]]: ...
+@overload
+def tproduct(*iterables: Iterable[T], **tldm_kwargs: Any) -> Iterator[tuple[T, ...]]: ...
+def tproduct(*iterables: Iterable[Any], **tldm_kwargs: Any) -> Iterator[tuple[Any, ...]]:
     """
     Equivalent of `itertools.product`.
 
@@ -130,16 +163,9 @@ def tproduct(*iterables: Iterable[T], **tldm_kwargs: Any) -> Iterator[tuple[T, .
     tldm_class = kwargs.pop("tldm_class", None)
     if tldm_class is None:
         tldm_class = auto_tldm
-    try:
-        lens = list(map(length_hint, iterables))
-    except TypeError:
-        total = None
-    else:
-        total = 1
-        for i in lens:
-            total *= i
-        total = total**repeat
-        kwargs.setdefault("total", total)
+    lengths = [n for n in map(known_length, iterables) if n is not None]
+    if len(lengths) == len(iterables):
+        kwargs.setdefault("total", math.prod(lengths) ** repeat)
     with tldm_class(**kwargs) as t:
         it = itertools.product(*iterables, repeat=repeat)
         for val in it:
@@ -208,11 +234,8 @@ def tbatched(
 
     # Calculate total number of batches
     if total is None:
-        try:
-            total_items = length_hint(iterable)
-            total_batches = (total_items + n - 1) // n if total_items else None
-        except TypeError:
-            total_batches = None
+        total_items = known_length(iterable)
+        total_batches = (total_items + n - 1) // n if total_items else None
     else:
         total_batches = (int(total) + n - 1) // n
 
@@ -232,11 +255,6 @@ def tbatched(
             t.update()
 
 
-def _known_length(iterable: Iterable[Any]) -> int | None:
-    length = length_hint(iterable, -1)
-    return length if length >= 0 else None
-
-
 def tchain(
     *iterables: Iterable[T], tldm_class: type[tldm] | None = None, **tldm_kwargs: Any
 ) -> tldm[T]:
@@ -247,7 +265,7 @@ def tchain(
     ----------
     tldm_class  : [default: auto_tldm (automatically detected)].
     """
-    lengths = [n for n in map(_known_length, iterables) if n is not None]
+    lengths = [n for n in map(known_length, iterables) if n is not None]
     if len(lengths) == len(iterables):
         tldm_kwargs.setdefault("total", sum(lengths))
     return (tldm_class or auto_tldm)(itertools.chain(*iterables), **tldm_kwargs)
@@ -266,7 +284,7 @@ def tpermutations(
     ----------
     tldm_class  : [default: auto_tldm (automatically detected)].
     """
-    n = _known_length(iterable)
+    n = known_length(iterable)
     result = itertools.permutations(iterable, r)
     if n is not None:
         tldm_kwargs.setdefault("total", math.perm(n, r))
@@ -283,13 +301,13 @@ def tcombinations(
     ----------
     tldm_class  : [default: auto_tldm (automatically detected)].
     """
-    n = _known_length(iterable)
+    n = known_length(iterable)
     result = itertools.combinations(iterable, r)
     if n is not None:
         tldm_kwargs.setdefault("total", math.comb(n, r))
     return (tldm_class or auto_tldm)(result, **tldm_kwargs)
 
 
-def trange(*args: int, **kwargs: Any) -> tldm:
+def trange(*args: int, **kwargs: Any) -> tldm[int]:
     """Shortcut for tldm(range(*args), **kwargs)."""
     return auto_tldm(range(*args), **kwargs)

@@ -1,7 +1,7 @@
 from collections.abc import Iterable, Iterator
-from operator import length_hint
 from typing import Any, Generic, Self, TypeVar
 
+from tldm.aliases import auto_tldm
 from tldm.std import TldmTypeError, tldm
 
 T = TypeVar("T")
@@ -19,7 +19,7 @@ class TrainingTldm(Generic[T]):
         epoch_desc: str = "epoch",
         step_desc: str = "step",
         position: int = 0,
-        tldm_class: type[tldm] = tldm,
+        tldm_class: type[tldm] | None = None,
         **tldm_kwargs: Any,
     ) -> None:
         self.epochs_total = epochs
@@ -28,7 +28,7 @@ class TrainingTldm(Generic[T]):
         self.epoch_desc = epoch_desc
         self.step_desc = step_desc
         self.position = position
-        self.tldm_class = tldm_class
+        self.tldm_class = tldm_class or auto_tldm
         self.tldm_kwargs = dict(tldm_kwargs)
         self.epoch_bar: tldm[int] | None = None
         self.step_bar: tldm[T] | None = None
@@ -68,7 +68,7 @@ class TrainingTldm(Generic[T]):
         epoch_bar = self._require_epoch_bar()
         for epoch_index in range(self.epochs_total):
             self.current_epoch = epoch_index + 1
-            epoch_bar.set_description_str(f"{self.desc} {self.current_epoch}/{self.epochs_total}")
+            epoch_bar.set_description(f"{self.desc} {self.current_epoch}/{self.epochs_total}")
             yield epoch_index
             epoch_bar.update()
 
@@ -83,12 +83,6 @@ class TrainingTldm(Generic[T]):
         step_kwargs.setdefault("position", self.position + 1)
         step_kwargs.setdefault("leave", False)
         step_kwargs.setdefault("total", self.steps_per_epoch)
-
-        if step_kwargs.get("total") is None:
-            try:
-                step_kwargs["total"] = length_hint(iterable)
-            except TypeError:
-                step_kwargs["total"] = None
 
         default_desc = self.step_desc
         if self.current_epoch:
