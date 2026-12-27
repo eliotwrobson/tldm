@@ -46,11 +46,11 @@ make format
 # or: uv run ruff format src/tldm tests
 ```
 
-2. **Type Checking**: All new code must include type annotations and pass type checking with [mypy](https://mypy.readthedocs.io/en/stable/). Run type checking with:
+2. **Type Checking**: All new code must include type annotations and pass type checking with [ty](https://docs.astral.sh/ty/). Run type checking with:
 
 ```bash
-make mypy
-# or: uv run mypy src/tldm/std.py src/tldm/utils.py src/tldm/aliases.py
+make typecheck
+# or: uv run ty check
 ```
 
 3. **Testing**: Whether you are introducing a bug fix or a new feature, you must add tests to verify that your code additions function correctly. Run tests with:
@@ -97,7 +97,7 @@ This will:
 
 1. Format code with ruff
 2. Run linting checks
-3. Run mypy type checking
+3. Run ty type checking
 4. Run pytest with coverage
 
 ### Available Make Commands
@@ -105,8 +105,8 @@ This will:
 The project includes a Makefile with convenient shortcuts. Run `make help` to see all available commands:
 
 - `make format` - Format code with ruff
-- `make lint` - Run ruff linting and mypy type checking
-- `make mypy` - Run mypy type checking only
+- `make lint` - Run ruff linting and ty type checking
+- `make typecheck` - Run ty type checking only
 - `make pytest` - Run pytest without coverage
 - `make pytest-cov` - Run pytest with coverage reports
 - `make pytest-perf` - Run opt-in performance and benchmark tests
@@ -132,7 +132,7 @@ Please ensure:
 
 - All tests pass locally
 - Code is properly formatted (run `make format`)
-- Type checking passes (run `make mypy`)
+- Type checking passes (run `make typecheck`)
 - Your changes include appropriate tests
 - Documentation is updated if needed
 

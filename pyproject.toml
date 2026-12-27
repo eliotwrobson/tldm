@@ -56,6 +56,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Programming Language :: Python :: 3 :: Only",
     "Topic :: Desktop Environment",
     "Topic :: Office/Business",
@@ -98,10 +99,10 @@ dev = [
     "pytest-benchmark",
     "nbval",
     "icecream",
-    "mypy",
     "ruff",
+    "ty",
     "types-colorama",
-    "wcwidth-stubs",
+    { include-group = "notebook" },
     "pandas>=2.0",
     "pandas-stubs",
     "rich",
@@ -138,16 +139,15 @@ ignore = [
 quote-style = "double"
 indent-style = "space"
 
-[tool.mypy]
-python_version = "3.11"
-warn_return_any = true
-warn_unused_configs = true
-disallow_untyped_defs = false
-check_untyped_defs = true
-warn_redundant_casts = true
-warn_unused_ignores = true
-show_error_codes = true
-files = ["src/tldm/std.py", "src/tldm/utils.py", "src/tldm/aliases.py"]
+[tool.ty.environment]
+python-version = "3.11"
+python-platform = "all"
+
+[tool.ty.src]
+include = ["src"]
+
+[tool.ty.terminal]
+error-on-warning = true
 
 [tool.pytest.ini_options]
 timeout = 30
