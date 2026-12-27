@@ -1,4 +1,5 @@
 import itertools
+import math
 import sys
 from collections.abc import Callable, Iterable, Iterator
 from operator import length_hint
@@ -12,6 +13,9 @@ __all__ = [
     "tmap",
     "tproduct",
     "tbatched",
+    "tchain",
+    "tpermutations",
+    "tcombinations",
     "trange",
     "auto_tldm",
 ]
@@ -226,6 +230,64 @@ def tbatched(
         for batch in batched_iter:
             yield batch
             t.update()
+
+
+def _known_length(iterable: Iterable[Any]) -> int | None:
+    length = length_hint(iterable, -1)
+    return length if length >= 0 else None
+
+
+def tchain(
+    *iterables: Iterable[T], tldm_class: type[tldm] | None = None, **tldm_kwargs: Any
+) -> tldm[T]:
+    """
+    Equivalent of `itertools.chain`.
+
+    Parameters
+    ----------
+    tldm_class  : [default: auto_tldm (automatically detected)].
+    """
+    lengths = [n for n in map(_known_length, iterables) if n is not None]
+    if len(lengths) == len(iterables):
+        tldm_kwargs.setdefault("total", sum(lengths))
+    return (tldm_class or auto_tldm)(itertools.chain(*iterables), **tldm_kwargs)
+
+
+def tpermutations(
+    iterable: Iterable[T],
+    r: int | None = None,
+    tldm_class: type[tldm] | None = None,
+    **tldm_kwargs: Any,
+) -> tldm[tuple[T, ...]]:
+    """
+    Equivalent of `itertools.permutations`.
+
+    Parameters
+    ----------
+    tldm_class  : [default: auto_tldm (automatically detected)].
+    """
+    n = _known_length(iterable)
+    result = itertools.permutations(iterable, r)
+    if n is not None:
+        tldm_kwargs.setdefault("total", math.perm(n, r))
+    return (tldm_class or auto_tldm)(result, **tldm_kwargs)
+
+
+def tcombinations(
+    iterable: Iterable[T], r: int, tldm_class: type[tldm] | None = None, **tldm_kwargs: Any
+) -> tldm[tuple[T, ...]]:
+    """
+    Equivalent of `itertools.combinations`.
+
+    Parameters
+    ----------
+    tldm_class  : [default: auto_tldm (automatically detected)].
+    """
+    n = _known_length(iterable)
+    result = itertools.combinations(iterable, r)
+    if n is not None:
+        tldm_kwargs.setdefault("total", math.comb(n, r))
+    return (tldm_class or auto_tldm)(result, **tldm_kwargs)
 
 
 def trange(*args: int, **kwargs: Any) -> tldm:

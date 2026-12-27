@@ -9,7 +9,16 @@ from io import StringIO
 
 import pytest
 
-from tldm.aliases import tbatched, tenumerate, tmap, tproduct, tzip
+from tldm.aliases import (
+    tbatched,
+    tchain,
+    tcombinations,
+    tenumerate,
+    tmap,
+    tpermutations,
+    tproduct,
+    tzip,
+)
 from tldm.std import tldm
 
 
@@ -35,6 +44,30 @@ def test_product_with_repeat():
     with closing(StringIO()) as our_file:
         a = range(9)
         assert list(tproduct(a, repeat=2, file=our_file)) == list(it.product(a, repeat=2))
+
+
+def test_chain():
+    """Test tchain"""
+    out = StringIO()
+    bar = tchain("ab", range(3), file=out)
+    assert bar.total == 5
+    assert list(bar) == list(it.chain("ab", range(3)))
+    bar = tchain("ab", NoLenIter("cd"), file=out)
+    assert bar.total is None
+    assert list(bar) == list("abcd")
+
+
+@pytest.mark.parametrize("r", [0, 2, 4, 5])
+def test_permutations_and_combinations(r):
+    """Test tpermutations and tcombinations"""
+    out = StringIO()
+    for wrapped, original in ((tpermutations, it.permutations), (tcombinations, it.combinations)):
+        expected = list(original("abcd", r))
+        bar = wrapped("abcd", r, file=out)
+        assert bar.total == len(expected)
+        assert list(bar) == expected
+        assert list(wrapped(NoLenIter("abcd"), r, file=out)) == expected
+    assert list(tpermutations("abc", file=out)) == list(it.permutations("abc"))
 
 
 @pytest.mark.parametrize("tldm_kwargs", [{}, {"tldm_class": tldm}])

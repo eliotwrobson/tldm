@@ -15,12 +15,13 @@ from warnings import warn
 from weakref import proxy
 
 from colorama import Fore, Style, init, just_fix_windows_console
-from wcwidth import wcwidth
 
 CUR_OS = sys.platform
 IS_WIN = CUR_OS.startswith(("win32", "cygwin"))
 IS_NIX = CUR_OS.startswith(("aix", "linux", "darwin", "freebsd"))
 RE_ANSI = re.compile(r"\x1b\[[;\d]*[A-Za-z]")
+# printable ASCII and the block elements used to draw bars: always one cell each
+RE_SINGLE_WIDTH = re.compile(r"[\x20-\x7e\u2580-\u259f]*")
 T = TypeVar("T")
 
 if IS_WIN:
@@ -53,7 +54,7 @@ class ObjectWrapper:
 
     def wrapper_getattr(self, name: str) -> Any:
         """Actual `self.getattr` rather than self._wrapped.getattr"""
-        return object.__getattr__(self, name)  # type: ignore[attr-defined]
+        return object.__getattribute__(self, name)
 
     def wrapper_setattr(self, name: str, value: Any) -> None:
         """Actual `self.setattr` rather than self._wrapped.setattr"""
@@ -76,7 +77,7 @@ class DisableOnWriteError(ObjectWrapper):
         """
         Quietly set `tldm_instance.miniters=inf` if `func` raises `errno=5`.
         """
-        tldm_instance = proxy(tldm_instance)
+        tldm_instance = cast(Any, proxy(tldm_instance))
 
         def inner(*args, **kwargs):
             try:
@@ -184,7 +185,7 @@ def _screen_shape_windows(
 ) -> tuple[int, int] | tuple[None, None]:  # pragma: no cover
     try:
         import struct
-        from ctypes import (  # type: ignore[attr-defined,misc,unused-ignore]
+        from ctypes import (
             create_string_buffer,
             windll,
         )
@@ -241,8 +242,8 @@ def _screen_shape_linux(
 ) -> tuple[int, int] | tuple[None, None]:
     try:
         from array import array
-        from fcntl import ioctl  # type: ignore[import,attr-defined,unused-ignore]
-        from termios import TIOCGWINSZ  # type: ignore[import,attr-defined,unused-ignore]
+        from fcntl import ioctl
+        from termios import TIOCGWINSZ
     except ImportError:
         return None, None
     else:
@@ -280,6 +281,9 @@ def _wcswidth_tolerant(pwcs: str, n: int | None = None, unicode_version: str = "
     # pylint: disable=C0103
     #         Invalid argument name "n"
 
+    # imported lazily since loading its tables dominates `import tldm`
+    from wcwidth import wcwidth
+
     end = len(pwcs) if n is None else n
     idx = slice(0, end)
     width = 0
@@ -295,6 +299,8 @@ def disp_len(data: str) -> int:
     Returns the real on-screen length of a string which may contain
     ANSI control codes and wide chars.
     """
+    if RE_SINGLE_WIDTH.fullmatch(data):
+        return len(data)
     return _wcswidth_tolerant(RE_ANSI.sub("", data))
 
 
@@ -314,7 +320,7 @@ def disp_trim(data: str, length: int) -> str:
     return data
 
 
-def get_ema_func(smoothing: float = 0.3) -> Callable[[float | None], float]:
+def get_ema_func(smoothing: float = 0.3) -> Callable[..., float]:
     """
     Get a function that computes the exponential moving average (EMA) of a stream of values.
 
@@ -327,7 +333,7 @@ def get_ema_func(smoothing: float = 0.3) -> Callable[[float | None], float]:
 
     Returns
     -------
-    Callable[[float | None], float]
+    Callable[..., float]
         A function that takes a new value and returns the current EMA.
     """
     beta = 1 - smoothing
@@ -609,8 +615,9 @@ def format_meter(
     colour: str | None = None,
     title: bool = False,
     remaining_s: float | None = None,
+    rate_format: str = "5.2f",
     **extra_kwargs: Any,
-):
+) -> str:
     """
     Return a string-based progress bar given some parameters
 
@@ -673,7 +680,9 @@ def format_meter(
     remaining_s  : float, optional
         Optional override for remaining seconds used for display and ETA
         timestamp calculation. If omitted, remaining time is computed from
-        `elapsed`, `n`, `total`, and `rate`.
+        `n`, `total`, and `rate`.
+    rate_format  : str, optional
+        Format specifier for the displayed rate [default: "5.2f"].
 
     Returns
     -------
@@ -706,7 +715,7 @@ def format_meter(
 
     rate_noinv_fmt = (
         (
-            (format_sizeof(rate, divisor=unit_divisor) if unit_scale else f"{rate:5.2f}")
+            (format_sizeof(rate, divisor=unit_divisor) if unit_scale else f"{rate:{rate_format}}")
             if rate
             else "?"
         )
@@ -715,7 +724,11 @@ def format_meter(
     )
     rate_inv_fmt = (
         (
-            (format_sizeof(inv_rate, divisor=unit_divisor) if unit_scale else f"{inv_rate:5.2f}")
+            (
+                format_sizeof(inv_rate, divisor=unit_divisor)
+                if unit_scale
+                else f"{inv_rate:{rate_format}}"
+            )
             if inv_rate
             else "?"
         )
@@ -742,7 +755,7 @@ def format_meter(
     if remaining_s is not None:
         remaining = remaining_s
     else:
-        remaining = elapsed / (n - initial) * (total - n + initial) if rate and total else 0
+        remaining = (total - n) / rate if rate and total else 0
     remaining_str = format_interval(remaining) if rate else "?"
     try:
         eta_dt = (

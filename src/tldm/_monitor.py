@@ -2,7 +2,7 @@ import atexit
 from collections.abc import Callable
 from threading import Event, Thread, current_thread
 from time import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from warnings import warn
 
 if TYPE_CHECKING:
@@ -30,7 +30,7 @@ class TMonitor(Thread):
         Time to sleep between monitoring checks.
     """
 
-    _test: dict[str, Event] = {}  # internal vars for unit testing
+    _test: dict[str, Any] = {}  # internal vars for unit testing
 
     name: str
     daemon: bool
@@ -47,9 +47,11 @@ class TMonitor(Thread):
         self.woken = 0  # last time woken up, to sync with monitor
         self.tldm_cls = tldm_cls
         self.sleep_interval = sleep_interval
-        self._time = self._test.get("time", time)  # type: ignore[assignment]
-        self.was_killed = self._test.get("Event", Event)()  # type: ignore[operator]
-        atexit.register(self.exit)
+        self._time = self._test.get("time", time)
+        self.was_killed = self._test.get("Event", Event)()
+        # Only signal at interpreter exit: joining could deadlock if this thread
+        # is blocked on a lock left held by e.g. a dead child process.
+        atexit.register(self.was_killed.set)
         self.start()
 
     def exit(self) -> bool:

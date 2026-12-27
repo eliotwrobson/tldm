@@ -2,24 +2,31 @@
 Thin wrappers around `concurrent.futures`.
 """
 
+import sys
 from contextlib import contextmanager, nullcontext
 from operator import length_hint
+from queue import Empty
+from threading import RLock
+from time import monotonic
 
 from ..utils import TldmWarning
 
 
 @contextmanager
-def ensure_lock(tldm_class, lock_name=""):
+def ensure_lock(tldm_class, lock_name="", lock=None):
     """get (create if necessary) and then restore `tldm_class`'s lock"""
     old_lock = getattr(tldm_class, "_lock", None)  # don't create a new lock
-    lock = old_lock or tldm_class.get_lock()  # maybe create a new lock
+    if lock is None:
+        lock = old_lock or tldm_class.get_lock()  # maybe create a new lock
     lock = getattr(lock, lock_name, lock)  # maybe subtype
     tldm_class.set_lock(lock)
-    yield lock
-    if old_lock is None:
-        del tldm_class._lock
-    else:
-        tldm_class.set_lock(old_lock)
+    try:
+        yield lock
+    finally:
+        if old_lock is None:
+            del tldm_class._lock
+        else:
+            tldm_class.set_lock(old_lock)
 
 
 def _min_map_len(iterables) -> int | None:
@@ -28,7 +35,7 @@ def _min_map_len(iterables) -> int | None:
     return min(lengths) if lengths else None
 
 
-def _executor_map(PoolExecutor, fn, *iterables, **tldm_kwargs):
+def _executor_map(PoolExecutor, fn, *iterables, _lock=None, _initializer=None, **tldm_kwargs):
     """
     Implementation of `thread_map` and `process_map`.
 
@@ -43,6 +50,7 @@ def _executor_map(PoolExecutor, fn, *iterables, **tldm_kwargs):
     max_tasks_per_child  : int
     mp_context  : object
     lock_name  : [default: "":str].
+    smoothing  : [default: 0].
     """
     kwargs = tldm_kwargs.copy()
     if "total" not in kwargs:
@@ -52,6 +60,8 @@ def _executor_map(PoolExecutor, fn, *iterables, **tldm_kwargs):
     tldm_class = kwargs.pop("tldm_class", None)
     if tldm_class is None:
         from ..std import tldm as tldm_class
+    # completions arrive in bursts, so a smoothed rate would be erratic
+    kwargs.setdefault("smoothing", 0.0)
     max_workers = kwargs.pop("max_workers", None)
     timeout = kwargs.pop("timeout", None)
     chunksize = kwargs.pop("chunksize", 1)
@@ -63,12 +73,13 @@ def _executor_map(PoolExecutor, fn, *iterables, **tldm_kwargs):
     for key in ("thread_name_prefix", "max_tasks_per_child", "mp_context"):
         if key in kwargs:
             pool_kwargs[key] = kwargs.pop(key)
-    with ensure_lock(tldm_class, lock_name=lock_name) as lk:
+    with ensure_lock(tldm_class, lock_name=lock_name, lock=_lock) as lk:
         # share lock in case workers are already using `tldm`
+        initializer, initargs = _initializer or (tldm_class.set_lock, (lk,))
         with PoolExecutor(
             max_workers=max_workers,
-            initializer=tldm_class.set_lock,
-            initargs=(lk,),
+            initializer=initializer,
+            initargs=initargs,
             **pool_kwargs,
         ) as ex:
             pbar = tldm_class(**kwargs)
@@ -113,6 +124,63 @@ def _executor_map(PoolExecutor, fn, *iterables, **tldm_kwargs):
                 )
 
 
+class _InterpreterLock:
+    """Reentrant lock shared between interpreters through a queue holding one token."""
+
+    def __init__(self, queue):
+        self._queue = queue
+        self._lock = RLock()
+        self._depth = 0
+
+    def acquire(self, blocking=True, timeout=-1):
+        deadline = monotonic() + timeout
+        if not self._lock.acquire(blocking, timeout):
+            return False
+        if not self._depth:
+            try:
+                if not blocking:
+                    self._queue.get_nowait()
+                elif timeout == -1:
+                    self._queue.get()
+                else:
+                    self._queue.get(timeout=max(0, deadline - monotonic()))
+            except BaseException as e:
+                self._lock.release()
+                if isinstance(e, Empty):
+                    return False
+                raise
+        self._depth += 1
+        return True
+
+    def release(self):
+        self._depth -= 1
+        if not self._depth:
+            self._queue.put(None)
+        self._lock.release()
+
+    def __enter__(self):
+        self.acquire()
+
+    def __exit__(self, *_):
+        self.release()
+
+
+def _get_interpreter_initializer(tldm_class, queue_id):
+    """Set up the import path and lock of a new interpreter, given only builtins."""
+    code = f"""
+import sys
+sys.path[:] = {sys.path!r}
+from concurrent import interpreters
+from importlib import import_module
+from operator import attrgetter
+from tldm.extensions.concurrent import _InterpreterLock
+tldm_class = attrgetter({tldm_class.__qualname__!r})(import_module({tldm_class.__module__!r}))
+tldm_class.monitor_interval = 0  # daemon threads are not supported
+tldm_class.set_lock(_InterpreterLock(interpreters.Queue({queue_id!r})))
+"""
+    return exec, (code,)
+
+
 def thread_map(fn, *iterables, **tldm_kwargs):
     """
     Equivalent of `list(map(fn, *iterables))`
@@ -133,11 +201,46 @@ def thread_map(fn, *iterables, **tldm_kwargs):
         Maximum number of submitted tasks whose results are not yet yielded.
         Requires Python>=3.14.
     tldm_class  : optional
-        `tldm` class to use for bars [default: tldm.auto.tldm].
+        `tldm` class to use for bars [default: tldm.std.tldm].
+    smoothing  : float, optional
+        Passed to `tldm_class`. Defaults to 0 (overall average) since completions
+        arrive in bursts.
     """
     from concurrent.futures import ThreadPoolExecutor
 
     return _executor_map(ThreadPoolExecutor, fn, *iterables, **tldm_kwargs)
+
+
+def interpreter_map(fn, *iterables, **tldm_kwargs):
+    """
+    Equivalent of `list(map(fn, *iterables))`
+    driven by `concurrent.futures.InterpreterPoolExecutor`. Requires Python>=3.14.
+
+    `fn`, its arguments and its results must be pickleable.
+
+    Parameters
+    ----------
+    Same as `thread_map`, except for `lock_name`.
+    """
+    if sys.version_info < (3, 14):
+        raise ImportError("interpreter_map requires Python 3.14+")
+
+    from concurrent import interpreters
+    from concurrent.futures import InterpreterPoolExecutor
+
+    tldm_class = tldm_kwargs.get("tldm_class")
+    if tldm_class is None:
+        from ..std import tldm as tldm_class
+    queue = interpreters.create_queue()
+    queue.put(None)
+    return _executor_map(
+        InterpreterPoolExecutor,
+        fn,
+        *iterables,
+        _lock=_InterpreterLock(queue),
+        _initializer=_get_interpreter_initializer(tldm_class, queue.id),
+        **tldm_kwargs,
+    )
 
 
 def process_map(fn, *iterables, **tldm_kwargs):
@@ -167,7 +270,10 @@ def process_map(fn, *iterables, **tldm_kwargs):
     lock_name  : str, optional
         Member of `tldm_class.get_lock()` to use [default: mp_lock].
     tldm_class  : optional
-        `tldm` class to use for bars [default: tldm.auto.tldm].
+        `tldm` class to use for bars [default: tldm.std.tldm].
+    smoothing  : float, optional
+        Passed to `tldm_class`. Defaults to 0 (overall average) since completions
+        arrive in bursts.
     """
     from concurrent.futures import ProcessPoolExecutor
 

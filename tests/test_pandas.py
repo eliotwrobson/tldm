@@ -82,7 +82,7 @@ def test_pandas_data_frame():
 
         # applymap
         res1 = df.progress_applymap(task_func)
-        res2 = df.applymap(task_func)
+        res2 = df.applymap(task_func) if hasattr(df, "applymap") else df.map(task_func)
         assert res1.equals(res2)
 
         # map
@@ -274,3 +274,15 @@ def test_pandas_compatibility_without_is_builtin_func():
             output = our_file.getvalue()
             assert "100%" in output
             assert "100/100" in output
+
+
+def test_pandas_elementwise_total():
+    """Elementwise methods count every element"""
+    with closing(StringIO()) as our_file:
+        tldm_pandas(file=our_file, leave=True, ascii=True)
+        df = pd.DataFrame(np.zeros((4, 5)))
+        for method in (df.progress_applymap, df.progress_map):
+            our_file.seek(0)
+            our_file.truncate()
+            assert (method(lambda x: x + 1) == 1).all().all()
+            assert "20/20" in our_file.getvalue()

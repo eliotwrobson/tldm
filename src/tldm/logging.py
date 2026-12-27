@@ -4,9 +4,9 @@ Helper functionality for interoperability with stdlib `logging`.
 
 import logging
 import sys
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeGuard
 
 if TYPE_CHECKING:
     from .std import tldm as std_tldm
@@ -36,7 +36,9 @@ class TldmLoggingHandler(logging.StreamHandler):
             self.handleError(record)
 
 
-def _is_console_logging_handler(handler: logging.Handler) -> bool:
+def _is_console_logging_handler(
+    handler: logging.Handler,
+) -> TypeGuard[logging.StreamHandler]:
     return isinstance(handler, logging.StreamHandler) and handler.stream in {
         sys.stdout,
         sys.stderr,
@@ -48,7 +50,7 @@ def _get_first_found_console_logging_handler(
 ) -> logging.StreamHandler | None:
     for handler in handlers:
         if _is_console_logging_handler(handler):
-            return handler  # type: ignore[return-value]
+            return handler
     return None
 
 
@@ -56,7 +58,7 @@ def _get_first_found_console_logging_handler(
 def logging_redirect_tldm(
     loggers: list[logging.Logger] | None = None,
     tldm_class: "type[std_tldm] | None" = None,
-) -> Iterator[None]:
+) -> Generator[None]:
     """
     Context manager redirecting console logging to `tldm.write()`, leaving
     other logging handlers (e.g. log files) unaffected.
@@ -92,15 +94,16 @@ def logging_redirect_tldm(
     original_handlers_list = [logger.handlers for logger in loggers]
     try:
         for logger in loggers:
-            tldm_handler = TldmLoggingHandler(tldm_class)
             orig_handler = _get_first_found_console_logging_handler(logger.handlers)
-            if orig_handler is not None:
-                tldm_handler.setFormatter(orig_handler.formatter)
-                tldm_handler.setLevel(orig_handler.level)
-                tldm_handler.stream = orig_handler.stream
-                # Copy filters from original handler (issue #1581)
-                for f in orig_handler.filters:
-                    tldm_handler.addFilter(f)
+            if orig_handler is None:
+                continue  # nothing to redirect: don't add console output
+            tldm_handler = TldmLoggingHandler(tldm_class)
+            tldm_handler.setFormatter(orig_handler.formatter)
+            tldm_handler.setLevel(orig_handler.level)
+            tldm_handler.stream = orig_handler.stream
+            # Copy filters from original handler (issue #1581)
+            for f in orig_handler.filters:
+                tldm_handler.addFilter(f)
             logger.handlers = [
                 handler for handler in logger.handlers if not _is_console_logging_handler(handler)
             ] + [tldm_handler]
@@ -114,7 +117,7 @@ def logging_redirect_tldm(
 def tldm_logging_redirect(
     *args: Any,
     **kwargs: Any,
-) -> "Iterator[std_tldm]":
+) -> "Generator[std_tldm]":
     """
     Convenience shortcut for:
     ```python

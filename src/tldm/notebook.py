@@ -8,24 +8,25 @@ Includes a default `range` iterator printing to `stderr`.
 import re
 import sys
 from html import escape
-from typing import Any, TextIO
+from typing import Any, TextIO, cast
 from weakref import proxy
 
 # to inherit from the tldm class
 from .std import tldm as std_tldm
+from .utils import format_meter
 
 try:
     from IPython.display import clear_output, display
-    from ipywidgets import HTML, HBox, VBox  # type: ignore[import-not-found]
+    from ipywidgets import HTML, HBox, VBox
     from ipywidgets import FloatProgress as IProgress
 
     clear_output(wait=False)  # Necessary when rerunning cells
 except ImportError:
     IProgress = None
-    HBox = object
-    VBox = object
-    HTML = None
-    display = None  # type: ignore[assignment]
+    HBox = cast(Any, object)
+    VBox = cast(Any, object)
+    HTML = cast(Any, None)
+    display = cast(Any, None)
 
 
 WARN_NOIPYW = (
@@ -51,8 +52,7 @@ class TldmHBox(HBox):
         pbar = getattr(self, "pbar", None)
         if pbar is None:
             return str(super().__repr__())
-        # pbar.format_meter returns Any, cast to str
-        return str(pbar.format_meter(**self._json_(pretty)))
+        return str(format_meter(**self._json_(pretty)))
 
     def _repr_pretty_(self, pp: Any, *_: Any, **__: Any) -> None:
         pp.text(self.__repr__(True))
@@ -127,20 +127,22 @@ class tldm_notebook(std_tldm):
         # goal is to keep all infos if error happens so user knows
         # at which iteration the loop failed.
 
-        if self.disable:
+        # NB: `disable` is also set once closed, when the style still has to change
+        if not hasattr(self, "container"):
             return False
 
         if not msg and not close:
             d = self.format_dict
+            d["ncols"] = None  # the widget's layout controls the width
             # remove {bar}
             d["bar_format"] = (d["bar_format"] or "{l_bar}<bar/>{r_bar}").replace(
                 "{bar}", "<bar/>"
             )
-            # format_meter is inherited from std_tldm
-            msg = str(super().format_meter(**d))  # type: ignore[misc]
+            msg = str(format_meter(**d))
 
         ltext, pbar, rtext = self.container.children
-        pbar.max = self.total
+        if self.total and self.total != float("inf"):
+            pbar.max = self.total
         pbar.value = self.n
 
         if msg:
@@ -218,6 +220,10 @@ class tldm_notebook(std_tldm):
         kwargs["disable"] = bool(kwargs.get("disable", False))
         colour = kwargs.pop("colour", None)
         display_here = kwargs.pop("display", True)
+        # may be a CSS width such as "50%", which only applies to the widget
+        ncols = kwargs.get("ncols")
+        if not isinstance(ncols, int):
+            kwargs["ncols"] = None
         super().__init__(*args, **kwargs)
         if self.disable or not kwargs["gui"]:
             self.disp = lambda *_, **__: None
@@ -225,16 +231,17 @@ class tldm_notebook(std_tldm):
 
         # Get bar width
         # Note: We allow str here for notebook compatibility even though parent expects int | None
-        self.ncols = "100%" if self.dynamic_ncols else kwargs.get("ncols", None)  # type: ignore[assignment,attr-defined]
+        width = "100%" if self.force_dynamic_ncols_update else ncols
+        self._auto_width = width is None
 
         # Replace with IPython progress bar display (with correct total)
 
-        total = self.total
+        total = None if self.total == float("inf") else self.total
 
         if abs(self.pos) == 0:
             tldm_notebook.outer_container = VBox()
 
-        self.container = self.status_printer(self.fp, total, self.desc, self.ncols)
+        self.container = self.status_printer(self.fp, total, self.desc, width)
 
         self.container.pbar = proxy(self)
         self.displayed = False
@@ -243,12 +250,11 @@ class tldm_notebook(std_tldm):
             if abs(self.pos) == 0:
                 display(tldm_notebook.outer_container)
             self.displayed = True
-        self.disp = self.display  # type: ignore[assignment]
+        self.disp = self.display
         self.colour = colour
 
         # Print initial bar state
-        if not self.disable:
-            self.display(check_delay=False)
+        self.display(check_delay=False)
 
     def __iter__(self):
         try:
@@ -290,6 +296,17 @@ class tldm_notebook(std_tldm):
             else:
                 self.disp(close=True, check_delay=False)
 
+    def _display_final_bar(self) -> None:
+        super()._display_final_bar()
+        # undo the "danger" style when `complete_bar_on_early_finish` fills the bar
+        if (
+            hasattr(self, "container")
+            and self.complete_bar_on_early_finish
+            and not self._close_with_exception
+            and self.n == self.total
+        ):
+            self.container.children[1].bar_style = "success"
+
     def clear(self, *_: Any, **__: Any) -> None:
         pass
 
@@ -309,7 +326,7 @@ class tldm_notebook(std_tldm):
         pbar.bar_style = ""
         if total is not None:
             pbar.max = total
-            if not self.total and self.ncols is None:  # no longer unknown total
+            if not self.total and self._auto_width:  # no longer unknown total
                 pbar.layout.width = None  # reset width
         return super().reset(total=total)
 

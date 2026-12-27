@@ -4,7 +4,7 @@
 
 from collections.abc import Iterable
 from contextlib import nullcontext
-from typing import Any, cast
+from typing import Any
 from warnings import warn
 
 from rich.console import Console
@@ -39,11 +39,9 @@ class UnitScaleColumn(ProgressColumn):
 
 class FractionColumn(UnitScaleColumn):
     def render(self, task: Task) -> RenderReturnType:
-        has_total = task.total is not None
-
-        if has_total:
-            n_fmt = self.unit_format(task, cast(float, task.completed))
-            total_fmt = self.unit_format(task, cast(float, task.total))
+        if task.total is not None:
+            n_fmt = self.unit_format(task, task.completed)
+            total_fmt = self.unit_format(task, task.total)
             return Text(f"{n_fmt}/{total_fmt}", style="progress.download")
 
         return ""
@@ -72,7 +70,7 @@ class RateColumn(UnitScaleColumn):
                 unit_fmt = f"{task.fields['unit']}/s"
                 speed_ = speed
 
-            speed_fmt = self.unit_format(task, speed_, fmt="5.2f")
+            speed_fmt = self.unit_format(task, speed_, fmt=task.fields["rate_format"])
         else:
             speed_fmt = "?"
             unit_fmt = f"{task.fields['unit']}/s"
@@ -101,7 +99,7 @@ class PrefixTimeRemainingColumn(TimeRemainingColumn):
         super().__init__(*args, **kwargs)
         self.prefix_txt = Text(prefix_str)
 
-    def render(self, task: Task) -> RenderReturnType:  # type: ignore[override]
+    def render(self, task: Task) -> RenderReturnType:  # ty: ignore[incompatible-method-override]
         return (self.prefix_txt + super().render(task)) if task.total is not None else ""
 
 
@@ -166,8 +164,8 @@ class tldm_rich(std_tldm):  # pragma: no cover
                 )
 
         # NOTE: temporary dummy_lock to reuse std_tldm's __init__
-        self._lock = nullcontext()  # type: ignore[misc, assignment]
-        self._instances = [self]  # type: ignore[misc, assignment]
+        self._lock = nullcontext()  # ty: ignore
+        self._instances = [self]  # ty: ignore
         super().__init__(*args, **kwargs)
         del self._lock
         del self._instances
@@ -274,10 +272,10 @@ class tldm_rich(std_tldm):  # pragma: no cover
     def clear(self, *_, **__) -> None:
         pass
 
-    def display(self, refresh: bool = False, *_, **__) -> None:  # type: ignore[override]
+    def display(self, *_, refresh: bool = False, **__) -> bool:
         cls = self.__class__
         if not hasattr(cls, "_progress") or cls._progress is None or self._task is None:
-            return
+            return False
         if not self._task.started and self.n > 0:
             cls._progress.start_task(self._task.id)
 
@@ -296,11 +294,12 @@ class tldm_rich(std_tldm):  # pragma: no cover
         cls._progress.console.width = d["ncols"]
         cls._progress.console.height = d["nrows"]
         cls._progress.console.file = self.fp
+        return True
 
     def refresh(self, *_, **__) -> None:
         self.display()
 
-    def reset(self, total: int | None = None) -> None:
+    def reset(self, total: int | float | None = None) -> None:
         """
         Resets to 0 iterations for repeated use.
 

@@ -1,18 +1,31 @@
-from importlib.metadata import version
+from typing import Any
 
 from ._monitor import TMonitor as TMonitor
 from .aliases import auto_tldm as auto_tldm
 from .aliases import tbatched as tbatched
+from .aliases import tchain as tchain
+from .aliases import tcombinations as tcombinations
 from .aliases import tenumerate as tenumerate
 from .aliases import tmap as tmap
+from .aliases import tpermutations as tpermutations
 from .aliases import tproduct as tproduct
 from .aliases import trange as trange
 from .aliases import tzip as tzip
+from .extensions.lines import LineTldm as LineTldm
+from .extensions.spinner import tspinner as tspinner
 from .extensions.training import TrainingTldm as TrainingTldm
 from .extensions.training import training_tldm as training_tldm
 from .std import tldm as tldm
 
-__version__ = version("tldm")
+
+def __getattr__(name: str) -> Any:
+    # resolved on first use since `importlib.metadata` is slow to import
+    if name == "__version__":
+        from importlib.metadata import version
+
+        globals()["__version__"] = value = version("tldm")
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # Syntactic sugar for pandas integration

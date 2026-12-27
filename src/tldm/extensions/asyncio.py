@@ -3,6 +3,7 @@ Asynchronous progressbar decorator for iterators.
 """
 
 import asyncio
+from typing import Any, cast
 
 from ..std import tldm as std_tldm
 
@@ -58,7 +59,7 @@ class tldm_asyncio(std_tldm):
             raise
 
     def send(self, *args, **kwargs):
-        return self.iterable.send(*args, **kwargs)
+        return cast(Any, self.iterable).send(*args, **kwargs)
 
     @classmethod
     def as_completed(cls, fs, *, loop=None, timeout=None, total=None, **tldm_kwargs):

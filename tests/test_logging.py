@@ -87,9 +87,17 @@ class TestGetFirstFoundConsoleLoggingHandler:
 class TestRedirectLoggingToTldm:
     def test_should_add_and_remove_tldm_handler(self):
         logger = logging.Logger("test")
+        console_handler = logging.StreamHandler(sys.stderr)
+        logger.addHandler(console_handler)
         with logging_redirect_tldm(loggers=[logger]):
             assert len(logger.handlers) == 1
             assert isinstance(logger.handlers[0], TldmLoggingHandler)
+        assert logger.handlers == [console_handler]
+
+    def test_should_not_add_console_output_without_console_handler(self):
+        logger = logging.Logger("test")
+        with logging_redirect_tldm(loggers=[logger]):
+            assert not logger.handlers
         assert not logger.handlers
 
     def test_should_remove_and_restore_console_handlers(self):
@@ -141,29 +149,34 @@ class TestRedirectLoggingToTldm:
         stream_handler = logging.StreamHandler(StringIO())
         logger.addHandler(stream_handler)
         with logging_redirect_tldm(loggers=[logger]):
-            assert len(logger.handlers) == 2
-            assert logger.handlers[0] == stream_handler
-            assert isinstance(logger.handlers[1], TldmLoggingHandler)
+            assert logger.handlers == [stream_handler]
         assert logger.handlers == [stream_handler]
 
 
 class TestTldmWithLoggingRedirect:
     def test_should_add_and_remove_handler_from_root_logger_by_default(self):
-        original_handlers = list(logging.root.handlers)
-        with tldm_logging_redirect(total=1) as pbar:
-            assert isinstance(logging.root.handlers[-1], TldmLoggingHandler)
-            LOGGER.info("test")
-            pbar.update(1)
-        assert logging.root.handlers == original_handlers
+        console_handler = logging.StreamHandler(sys.stderr)
+        logging.root.addHandler(console_handler)
+        try:
+            original_handlers = list(logging.root.handlers)
+            with tldm_logging_redirect(total=1) as pbar:
+                assert isinstance(logging.root.handlers[-1], TldmLoggingHandler)
+                LOGGER.info("test")
+                pbar.update(1)
+            assert logging.root.handlers == original_handlers
+        finally:
+            logging.root.removeHandler(console_handler)
 
     def test_should_add_and_remove_handler_from_custom_logger(self):
         logger = logging.Logger("test")
+        console_handler = logging.StreamHandler(sys.stderr)
+        logger.addHandler(console_handler)
         with tldm_logging_redirect(total=1, loggers=[logger]) as pbar:
             assert len(logger.handlers) == 1
             assert isinstance(logger.handlers[0], TldmLoggingHandler)
             logger.info("test")
             pbar.update(1)
-        assert not logger.handlers
+        assert logger.handlers == [console_handler]
 
     def test_should_not_fail_with_logger_without_console_handler(self):
         logger = logging.Logger("test")
@@ -184,8 +197,13 @@ class TestTldmWithLoggingRedirect:
 
     def test_use_root_logger_by_default_and_write_to_custom_tldm(self):
         logger = logging.root
+        console_handler = logging.StreamHandler(sys.stderr)
+        logger.addHandler(console_handler)
         CustomTldm.messages = []
-        with tldm_logging_redirect(total=1, tldm_class=CustomTldm) as pbar:
-            assert isinstance(pbar, CustomTldm)
-            logger.info("test")
-            assert CustomTldm.messages == ["test"]
+        try:
+            with tldm_logging_redirect(total=1, tldm_class=CustomTldm) as pbar:
+                assert isinstance(pbar, CustomTldm)
+                logger.info("test")
+                assert CustomTldm.messages == ["test"]
+        finally:
+            logger.removeHandler(console_handler)

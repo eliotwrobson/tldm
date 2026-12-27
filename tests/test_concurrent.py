@@ -2,19 +2,26 @@
 Tests for `tldm.contrib.concurrent`.
 """
 
+import sys
 from contextlib import closing
 from io import StringIO
 from unittest.mock import patch
 
-from pytest import importorskip, mark, skip, warns
+from pytest import importorskip, mark, raises, skip, warns
 
-from tldm.extensions.concurrent import process_map, thread_map
+from tldm import tldm
+from tldm.extensions.concurrent import interpreter_map, process_map, thread_map
 from tldm.utils import TldmWarning
 
 
 def incr(x):
     """Dummy function"""
     return x + 1
+
+
+def nested_bar(_):
+    """Use a bar inside a worker"""
+    return len(list(tldm(range(3), file=StringIO())))
 
 
 class MockTldm:
@@ -62,6 +69,41 @@ def test_process_map():
             assert process_map(incr, a, file=our_file) == b
         except ImportError as err:
             skip(str(err))
+
+
+@mark.skipif(sys.version_info < (3, 14), reason="requires Python 3.14+")
+def test_interpreter_map():
+    """Test workers in other interpreters can import tldm and show their own bars"""
+    out = StringIO()
+    assert interpreter_map(incr, range(9), file=out, max_workers=2) == list(range(1, 10))
+    assert "9/9" in out.getvalue()
+    assert interpreter_map(nested_bar, range(3), file=out, max_workers=2) == [3, 3, 3]
+
+
+@mark.skipif(sys.version_info >= (3, 14), reason="requires Python<3.14")
+def test_interpreter_map_unsupported():
+    with raises(ImportError, match="3.14"):
+        interpreter_map(incr, range(3))
+
+
+def test_lock_is_restored_after_error():
+    lock = tldm.get_lock()
+    with raises(ZeroDivisionError):
+        thread_map(lambda x: 1 / x, range(3), file=StringIO(), lock_name="th_lock")
+    assert tldm.get_lock() is lock
+
+
+def test_default_smoothing():
+    seen = []
+
+    class Bar(tldm):
+        def __init__(self, *args, **kwargs):
+            seen.append(kwargs["smoothing"])
+            super().__init__(*args, **kwargs)
+
+    thread_map(incr, range(3), file=StringIO(), tldm_class=Bar)
+    thread_map(incr, range(3), file=StringIO(), tldm_class=Bar, smoothing=0.5)
+    assert seen == [0, 0.5]
 
 
 @mark.parametrize(

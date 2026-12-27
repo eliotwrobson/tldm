@@ -7,7 +7,7 @@
 [![lint](https://github.com/eliotwrobson/tldm/actions/workflows/check.yml/badge.svg)](https://github.com/eliotwrobson/tldm/actions/workflows/check.yml)
 [![License: MPL 2.0](https://img.shields.io/badge/License-MPL_2.0-brightgreen.svg)](https://opensource.org/licenses/MPL-2.0)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
-[![Checked with mypy](http://www.mypy-lang.org/static/mypy_badge.svg)](http://mypy-lang.org/)
+[![ty](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ty/main/assets/badge/v0.json)](https://github.com/astral-sh/ty)
 
 **TL;DM** (too long; didn't monitor) is a fast, extensible progress bar for Python, forked from [tqdm](https://github.com/tqdm/tqdm). This fork was created to provide continued maintenance and development as the original tqdm project has become unmaintained.
 
@@ -47,6 +47,7 @@ Beyond drop-in loop wrapping, TL;DM also exposes rolling metrics, named throughp
   - [Asyncio](#asyncio)
   - [Pandas Integration](#pandas-integration)
   - [Rich Integration](#rich-integration)
+  - [Line-Oriented Output](#line-oriented-output)
   - [Concurrent Processing](#concurrent-processing)
   - [Logging Integration](#logging-integration)
 - [Advanced Usage](#advanced-usage)
@@ -338,7 +339,7 @@ This pattern works well with AI-generated scripts because the interesting state 
   If unspecified or False, use unicode (smooth blocks) to fill the meter. The fallback is to use ASCII characters.
 
 - **disable** : bool, optional
-  Whether to disable the entire progressbar wrapper [default: False]. If set to None, disable on non-TTY.
+  Whether to disable the entire progressbar wrapper [default: False]. If set to None, disable on non-TTY. Metrics and timings are still recorded by disabled bars, but iterations are not counted.
 
 - **unit** : str, optional
   String that will be used to define the unit of each iteration [default: it].
@@ -391,9 +392,6 @@ Tradeoff: stronger smoothing makes output steadier but introduces a small lag af
 - **unit_divisor** : float, optional
   [default: 1000], ignored unless `unit_scale` is True.
 
-- **write_bytes** : bool, optional
-  If (default: None) and `file` is unspecified, bytes will be written in Python 2.
-
 - **lock_args** : tuple, optional
   Passed to `refresh` for intermediate output (initialisation, iterating, and updating).
 
@@ -408,6 +406,9 @@ Tradeoff: stronger smoothing makes output steadier but introduces a small lag af
 
 - **cpu_time** : bool, optional
   If True, track process CPU time and expose `cpu_elapsed` and `cpu_elapsed_s` for custom `bar_format` strings. Wall-clock timing still drives the default elapsed, ETA, and rate display [default: False].
+
+- **rate_format** : str, optional
+  Format specifier for the displayed rate, e.g. `"5.0f"` for no decimals. Ignored if `unit_scale` is True [default: "5.2f"].
 
 - **metric_window** : int, optional
   If set, numeric values passed to `set_metrics(...)` are smoothed over the most recent `metric_window` updates before being displayed.
@@ -736,6 +737,36 @@ for combo in tproduct(range(10), range(10)):
     pass
 ```
 
+### `tchain(*iterables, tldm_class=None, **tldm_kwargs)`
+
+Equivalent of `itertools.chain` with a progress bar.
+
+### `tpermutations(iterable, r=None, tldm_class=None, **tldm_kwargs)`
+
+Equivalent of `itertools.permutations` with a progress bar. The total is computed from the length of the iterable.
+
+### `tcombinations(iterable, r, tldm_class=None, **tldm_kwargs)`
+
+Equivalent of `itertools.combinations` with a progress bar. The total is computed from the length of the iterable.
+
+```python
+from tldm import tcombinations
+
+for a, b in tcombinations(points, 2):
+    compare(a, b)
+```
+
+### `tspinner(desc=None, **tldm_kwargs)`
+
+Animated spinner for a blocking call whose progress cannot be measured. The final line shows whether the block succeeded or raised.
+
+```python
+from tldm import tspinner
+
+with tspinner("Building wheel"):
+    build()
+```
+
 ### `tbatched(iterable, n, *, strict=False, total=None, tldm_class=None, **tldm_kwargs)`
 
 Equivalent of `itertools.batched` (Python 3.12+) with a progress bar. Yields successive batches of size `n` from the iterable.
@@ -889,6 +920,19 @@ for i in tldm(range(100)):
 
 Install `rich` separately if you want this backend. The rich renderer is a good fit when you want Rich-native terminal output, but it intentionally does not support `position` or custom `bar_format`, so keep the standard backend for those cases.
 
+### Line-Oriented Output
+
+Use `LineTldm` for log files and consoles which cannot redraw a line. Each update is printed on its own line, at most every `mininterval` seconds (default: 10):
+
+```python
+from tldm import LineTldm
+
+for item in LineTldm(items, desc="job", mininterval=30):
+    process(item)
+```
+
+It can also be passed as the `tldm_class` of any helper. Since printed lines cannot be erased, `leave=False` only skips the final line.
+
 ### Concurrent Processing
 
 Convenient wrappers for concurrent futures:
@@ -903,7 +947,9 @@ results = thread_map(lambda x: x**2, range(100), max_workers=4)
 results = process_map(lambda x: x**2, range(100), max_workers=4)
 ```
 
-Both helpers accept the usual `tldm` keyword arguments such as `desc`, `total`, and `disable`, plus executor-specific arguments like `max_workers`, `timeout`, `chunksize`, `thread_name_prefix`, `max_tasks_per_child`, and `mp_context`.
+On Python 3.14+, `interpreter_map` does the same using `InterpreterPoolExecutor`.
+
+These helpers accept the usual `tldm` keyword arguments such as `desc`, `total`, and `disable`, plus executor-specific arguments like `max_workers`, `timeout`, `chunksize`, `thread_name_prefix`, `max_tasks_per_child`, and `mp_context`. The displayed rate is the overall average by default (`smoothing=0`), since completions arrive in bursts.
 
 `buffersize` is also supported on Python 3.14+ (matching the stdlib executors). If `total` is not provided, these helpers infer it from iterable length hints when available, and continue to work with iterables that do not expose a known length.
 
@@ -931,6 +977,7 @@ The `logging_redirect_tldm()` context manager redirects console logging to `tldm
 
 - Removes console handlers (stdout/stderr) from loggers
 - Adds a `TldmLoggingHandler` that writes via `tldm.write()`
+- Leaves loggers without a console handler unchanged
 - Preserves formatters and log levels from the original console handlers
 - Preserves filters on the redirected console handler
 - Restores original handlers when exiting the context
@@ -1215,7 +1262,7 @@ The most common issues relate to excessive output on multiple lines, instead of 
 ### Console Issues
 
 - **Consoles in general**: require support for carriage return (`CR`, `\r`).
-  - Some cloud logging consoles which don't support `\r` properly (cloudwatch, K8s) may benefit from `export TLDM_POSITION=-1`.
+  - Some cloud logging consoles which don't support `\r` properly (cloudwatch, K8s) may benefit from [line-oriented output](#line-oriented-output).
 
 ### Nested Progress Bars
 

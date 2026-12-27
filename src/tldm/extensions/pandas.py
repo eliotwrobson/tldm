@@ -73,7 +73,7 @@ def tldm_pandas(**tldm_kwargs: Any) -> None:
             # Precompute total iterations
             total = tldm_kwargs.pop("total", getattr(df, "ngroups", None))
             if total is None:  # not grouped
-                if df_function == "applymap":
+                if df_function in ("applymap", "map"):  # elementwise
                     total = df.size
                 elif isinstance(df, Series):
                     total = len(df)
@@ -95,7 +95,9 @@ def tldm_pandas(**tldm_kwargs: Any) -> None:
             # Try to use pandas' is_builtin_func if available (optimization)
             # This was removed in pandas 3.0, so we need to handle both cases
             try:
-                from pandas.core.common import is_builtin_func
+                from pandas.core.common import (  # ty: ignore[import-not-found]
+                    is_builtin_func,
+                )
 
                 with contextlib.suppress(TypeError):
                     func = is_builtin_func(func)
@@ -115,8 +117,11 @@ def tldm_pandas(**tldm_kwargs: Any) -> None:
 
             # Apply the provided function (in **kwargs)
             # on the df using our wrapper (which provides bar updating)
+            method = df_function
+            if method == "applymap" and not hasattr(df, method):
+                method = "map"  # renamed in pandas 2.1, and since removed
             try:
-                return getattr(df, df_function)(wrapper, **kwargs)
+                return getattr(df, method)(wrapper, **kwargs)
             finally:
                 t.close()
 
@@ -124,20 +129,15 @@ def tldm_pandas(**tldm_kwargs: Any) -> None:
 
     # Monkeypatch pandas to provide easy methods
     # Enable custom tldm progress in pandas!
-    Series.progress_apply = inner_generator()
-    SeriesGroupBy.progress_apply = inner_generator()
-    Series.progress_map = inner_generator("map")
-    SeriesGroupBy.progress_map = inner_generator("map")
-
-    DataFrame.progress_apply = inner_generator()
-    DataFrameGroupBy.progress_apply = inner_generator()
-    DataFrame.progress_applymap = inner_generator("applymap")
-    DataFrame.progress_map = inner_generator("map")
-    DataFrameGroupBy.progress_map = inner_generator("map")
-
-    GroupBy.progress_apply = inner_generator()
-    GroupBy.progress_aggregate = inner_generator("aggregate")
-    GroupBy.progress_transform = inner_generator("transform")
-
-    Rolling.progress_apply = inner_generator()
-    Expanding.progress_apply = inner_generator()
+    methods = {
+        Series: ("apply", "map"),
+        SeriesGroupBy: ("apply", "map"),
+        DataFrame: ("apply", "applymap", "map"),
+        DataFrameGroupBy: ("apply", "map"),
+        GroupBy: ("apply", "aggregate", "transform"),
+        Rolling: ("apply",),
+        Expanding: ("apply",),
+    }
+    for pandas_cls, names in methods.items():
+        for name in names:
+            setattr(pandas_cls, f"progress_{name}", inner_generator(name))
