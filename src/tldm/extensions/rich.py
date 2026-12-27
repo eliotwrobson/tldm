@@ -3,7 +3,6 @@
 """
 
 from collections.abc import Iterable
-from contextlib import nullcontext
 from typing import Any, TypeVar
 from warnings import warn
 
@@ -129,12 +128,9 @@ class tldm_rich(std_tldm[T]):
     # TODO: @classmethod: write()?
     _progress: Progress | None
 
-    def __new__(cls, *_, **__):
-        return object.__new__(cls)
-
-    @staticmethod
-    def _get_free_pos(*_, **__):
-        pass
+    def _register(self, position: int | None) -> None:
+        """`rich` tracks and positions its own bars."""
+        self.pos = 0
 
     def __init__(self, iterable: Iterable[T] | None = None, *args: Any, **kwargs: Any) -> None:
         """
@@ -165,12 +161,7 @@ class tldm_rich(std_tldm[T]):
                     stacklevel=2,
                 )
 
-        # NOTE: temporary dummy_lock to reuse std_tldm's __init__
-        self._lock = nullcontext()  # ty: ignore
-        self._instances = [self]  # ty: ignore
         super().__init__(iterable, *args, **kwargs)
-        del self._lock
-        del self._instances
 
         if self.disable:
             return

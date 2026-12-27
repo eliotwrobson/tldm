@@ -134,6 +134,20 @@ class TldmDefaultWriteLock:
                 cls.mp_lock = None
 
 
+class _InstanceSet(WeakSet):
+    """
+    `WeakSet` which iterates over a copy, like in Python 3.14+.
+
+    The garbage collector may close an abandoned bar (hence removing it) during any
+    iteration. This happens in the same thread, so holding the lock does not help.
+    """
+
+    def __iter__(self) -> Iterator[Any]:
+        for ref in self.data.copy():  # ty: ignore[missing-attribute]
+            if (item := ref()) is not None:
+                yield item
+
+
 # TODO add typevar the way the tldm types are set up
 T = TypeVar("T")
 
@@ -284,17 +298,20 @@ class tldm(Generic[T]):
 
     monitor_interval: ClassVar[float] = 10  # set to 0 to disable the thread
     monitor: ClassVar[TMonitor | None] = None
-    _instances: ClassVar[WeakSet["tldm"]] = WeakSet()
+    _instances: ClassVar[WeakSet["tldm"]] = _InstanceSet()
     _lock: ClassVar[TldmDefaultWriteLock]
     _resize_handler_registered: ClassVar[bool] = False
 
     registered_classes: ClassVar[set[type["tldm"]]] = set()
 
-    def __new__(cls, *args: Any, **kwargs: Any) -> Self:
-        instance = object.__new__(cls)
+    def _register(self, position: int | None) -> None:
+        """Start tracking this (enabled) bar, and set its position."""
+        cls = type(self)
         tldm.registered_classes.add(cls)
         with cls.get_lock():  # also constructs lock if non-existent
-            cls._instances.add(instance)
+            # mark fixed positions as negative
+            self.pos = self._get_free_pos(self) if position is None else -position
+            cls._instances.add(self)
             # create monitoring thread
             if cls.monitor_interval and (cls.monitor is None or not cls.monitor.report()):
                 try:
@@ -303,10 +320,9 @@ class tldm(Generic[T]):
                     warn(
                         "tldm:disabling monitor support (monitor_interval = 0) due to:\n" + str(e),
                         TldmMonitorWarning,
-                        stacklevel=2,
+                        stacklevel=4,
                     )
                     cls.monitor_interval = 0
-        return instance
 
     @classmethod
     def _get_free_pos(cls, instance: "tldm | None" = None) -> int:
@@ -535,9 +551,8 @@ class tldm(Generic[T]):
         if disable:
             self.iterable = iterable
             self.disable = disable
-            with self.get_lock():
-                self.pos = self._get_free_pos(self)
-                self._instances.remove(self)
+            # never displayed, so avoid the lock (which other processes may hold)
+            self.pos = 0 if position is None else -position
             self.n = initial
             self.total = total
             self.leave = leave
@@ -630,9 +645,7 @@ class tldm(Generic[T]):
 
         # if nested, at initial sp() call we replace '\r' by '\n' to
         # not overwrite the outer progressbar
-        with self.get_lock():
-            # mark fixed positions as negative
-            self.pos = self._get_free_pos(self) if position is None else -position
+        self._register(position)
 
         # Initialize the screen printer
         if not gui:

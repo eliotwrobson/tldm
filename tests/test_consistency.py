@@ -12,7 +12,7 @@ from io import StringIO
 
 import pytest
 
-from tldm import tldm, tproduct, training_tldm, tzip
+from tldm import LineTldm, tldm, tproduct, training_tldm, tspinner, tzip
 from tldm.extensions.asyncio import tldm_asyncio
 from tldm.extensions.concurrent import process_map, thread_map
 from tldm.std import TldmDefaultWriteLock
@@ -309,3 +309,69 @@ def test_rich_description_and_summary():
         bar.update(2)
     assert "late: " in out.getvalue() and "late: :" not in out.getvalue()
     assert "summary" in out.getvalue()
+
+
+# --- tracking of bars
+
+
+@pytest.mark.parametrize("action", ["create", "write", "monitor"])
+def test_abandoned_loop_collected_while_iterating_bars(monkeypatch, action):
+    class Cycle:
+        pass
+
+    gc.collect()
+    gc.disable()
+    bars = [tldm(total=1, file=StringIO()) for _ in range(3)]
+    try:
+        cycle = Cycle()
+        cycle.self = cycle
+        cycle.loop = iter(tldm(range(3), file=StringIO()))
+        next(cycle.loop)
+        del cycle
+        assert len(tldm._instances) == 4
+
+        # collect garbage in the middle of the first iteration
+        original = type(tldm._instances).__iter__
+
+        def collecting_iter(self):
+            for i, item in enumerate(original(self)):
+                if i == 0:
+                    gc.collect()
+                yield item
+
+        monkeypatch.setattr(type(tldm._instances), "__iter__", collecting_iter)
+        if action == "create":
+            tldm(total=1, file=StringIO()).close()
+        elif action == "write":
+            tldm.write("message", file=StringIO())
+        else:
+            tldm._instances.copy()
+        assert len(tldm._instances) == 3
+    finally:
+        gc.enable()
+        for bar in bars:
+            bar.close()
+
+
+def test_disabled_bars_do_not_use_the_lock():
+    class ForbiddenLock:
+        def acquire(self, *_, **__):
+            raise AssertionError("a disabled bar used the lock")
+
+        release = __enter__ = __exit__ = acquire
+
+    default_lock = tldm.get_lock()
+    tldm.set_lock(ForbiddenLock())
+    try:
+        assert list(tldm(range(3), disable=True)) == [0, 1, 2]
+        with tldm(total=3, disable=True, position=1) as bar:
+            bar.update()
+            bar.set_postfix(a=1)
+            with bar.section("phase"):
+                bar.refresh()
+            bar.reset()
+        assert list(LineTldm(range(2), disable=True)) == [0, 1]
+        with tspinner("wait", disable=True):
+            pass
+    finally:
+        tldm.set_lock(default_lock)
